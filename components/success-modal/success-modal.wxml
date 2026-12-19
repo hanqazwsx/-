@@ -1,0 +1,22 @@
+<view wx:if="{{visible}}" class="mask" catchtouchmove="noop">
+  <view class="modal">
+    <!-- 顶部小猫厨师插画 -->
+    <view class="modal__hero">
+      <view class="modal__spark modal__spark--a">✦</view>
+      <view class="modal__spark modal__spark--b">✧</view>
+      <view class="modal__spark modal__spark--c">♥</view>
+      <image class="modal__cat" src="/assets/images/cat_chef.png" mode="aspectFit" />
+    </view>
+
+    <view class="modal__title">点菜成功小可爱，马上为您准备</view>
+    <view class="modal__sub">已通知大厨，共 {{count}} 道美味～</view>
+
+    <view class="modal__dots">
+      <view class="modal__dot"></view>
+      <view class="modal__dot modal__dot--pink"></view>
+      <view class="modal__dot"></view>
+    </view>
+
+    <button class="modal__btn" hover-class="modal__btn--pressed" bindtap="onConfirm">好哒，等投喂</button>
+  </view>
+</view>

@@ -1,0 +1,229 @@
+/* components/done-modal/done-modal.wxss —— 奶油米白 + 樱花粉「做好啦」弹窗 */
+.dmodal-mask {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 340;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 56rpx;
+  background: rgba(90, 62, 54, 0.42);
+  animation: dmodal-mask-in 0.22s ease-out both;
+}
+
+.dmodal {
+  position: relative;
+  width: 100%;
+  max-width: 620rpx;
+  padding: 0 40rpx 44rpx;
+  border-radius: 44rpx;
+  background: linear-gradient(180deg, #FFF4F7 0%, #FFFDFB 48%, #FFFFFF 100%);
+  box-shadow: 0 24rpx 64rpx rgba(90, 62, 54, 0.18);
+  text-align: center;
+  animation: dmodal-pop 0.34s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+
+/* 顶部插画区（复用厨师猫） */
+.dmodal__hero {
+  position: relative;
+  height: 260rpx;
+  margin: 0 -40rpx;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+.dmodal__cat {
+  position: relative;
+  z-index: 2;
+  width: 260rpx;
+  height: 260rpx;
+  margin-bottom: -6rpx;
+  animation: dmodal-cat-bounce 1.8s ease-in-out 0.35s infinite;
+}
+.dmodal__spark {
+  position: absolute;
+  z-index: 1;
+  font-size: 30rpx;
+  color: var(--color-primary, #FF8FAB);
+  animation: dmodal-spark-float 2.2s ease-in-out infinite;
+}
+.dmodal__spark--a {
+  top: 44rpx;
+  left: 92rpx;
+  color: #FFCF8A;
+}
+.dmodal__spark--b {
+  top: 78rpx;
+  right: 88rpx;
+  font-size: 38rpx;
+  animation-delay: 0.5s;
+}
+.dmodal__spark--c {
+  top: 146rpx;
+  left: 62rpx;
+  font-size: 24rpx;
+  color: #FFB3C6;
+  animation-delay: 0.9s;
+}
+
+.dmodal__badge {
+  display: inline-flex;
+  align-items: center;
+  height: 44rpx;
+  padding: 0 22rpx;
+  border-radius: 999rpx;
+  background: #FFF0E3;
+  border: 2rpx solid #FFE0C2;
+  color: #B5742A;
+  font-size: 22rpx;
+  font-weight: 700;
+  letter-spacing: 1rpx;
+}
+
+.dmodal__title {
+  position: relative;
+  z-index: 2;
+  margin-top: 14rpx;
+  font-size: 36rpx;
+  font-weight: 800;
+  letter-spacing: 1rpx;
+  color: var(--color-text, #5A3E36);
+  line-height: 1.42;
+}
+
+/* 订单摘要 */
+.dmodal__summary {
+  margin-top: 24rpx;
+  padding: 18rpx 22rpx 12rpx;
+  border-radius: 26rpx;
+  background: #FFF9F2;
+  border: 2rpx solid #FFE9D9;
+  text-align: left;
+}
+.dmodal__summary-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6rpx;
+}
+.dmodal__summary-label {
+  font-size: 22rpx;
+  font-weight: 700;
+  color: var(--color-primary-deep, #F2708F);
+}
+.dmodal__summary-count {
+  font-size: 22rpx;
+  color: var(--color-text-sub, #9E8279);
+}
+.dmodal__items {
+  max-height: 212rpx;
+  overflow-y: auto;
+}
+.dmodal__item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10rpx 0;
+}
+.dmodal__item + .dmodal__item {
+  border-top: 2rpx dashed #F5E7DD;
+}
+.dmodal__item-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 26rpx;
+  font-weight: 600;
+  color: var(--color-text, #5A3E36);
+  line-height: 1.4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dmodal__item-count {
+  flex-shrink: 0;
+  margin-left: 18rpx;
+  font-size: 25rpx;
+  font-weight: 700;
+  color: var(--color-primary-deep, #F2708F);
+}
+
+.dmodal__dots {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 26rpx 0 28rpx;
+}
+.dmodal__dot {
+  width: 10rpx;
+  height: 10rpx;
+  margin: 0 8rpx;
+  border-radius: 50%;
+  background: var(--color-primary-light, #FFD6E0);
+}
+.dmodal__dot--pink {
+  width: 28rpx;
+  border-radius: 10rpx;
+  background: var(--color-primary, #FF8FAB);
+}
+
+.dmodal__btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 90rpx;
+  border-radius: 999rpx;
+  background: linear-gradient(135deg, #FFA3BA 0%, #FF8FAB 60%, #FF7F9F 100%);
+  color: #FFFFFF;
+  font-size: 31rpx;
+  font-weight: 700;
+  letter-spacing: 2rpx;
+  box-shadow: 0 12rpx 28rpx rgba(255, 143, 171, 0.4);
+  transition: transform 0.12s ease;
+}
+.dmodal__btn--pressed {
+  transform: scale(0.96);
+  opacity: 0.92;
+}
+
+@keyframes dmodal-mask-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes dmodal-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.72) translateY(40rpx);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+@keyframes dmodal-cat-bounce {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-10rpx);
+  }
+}
+@keyframes dmodal-spark-float {
+  0%,
+  100% {
+    opacity: 0.5;
+    transform: translateY(0) scale(0.9);
+  }
+  50% {
+    opacity: 1;
+    transform: translateY(-10rpx) scale(1.1);
+  }
+}

@@ -1,0 +1,136 @@
+/**
+ * app.wxss —— 三人小馆 · 全局可爱风主题
+ * 配色：奶油米白 #FFF9F2 / 樱花粉 #FF8FAB / 焦糖棕 #5A3E36
+ */
+page {
+  /* 主题色板 */
+  --color-bg: #FFF9F2;            /* 奶油米白 */
+  --color-card: #FFFFFF;          /* 卡片纯白 */
+  --color-primary: #FF8FAB;       /* 樱花粉 */
+  --color-primary-deep: #F2708F;  /* 樱花粉（按下/强调） */
+  --color-primary-light: #FFD6E0; /* 浅粉 */
+  --color-cream: #FFE5B4;         /* 奶黄色 */
+  --color-text: #5A3E36;          /* 焦糖棕（主文字） */
+  --color-text-sub: #9E8279;      /* 浅棕（次要文字） */
+  --color-soldout: #E2D8D8;       /* 雾粉灰（售罄置灰） */
+  --color-line: #F5E7DD;          /* 分割线 */
+  --color-danger: #E8737A;        /* 删除/警示 */
+
+  --shadow-card: 0 8rpx 24rpx rgba(90, 62, 54, 0.06);
+  --shadow-float: 0 10rpx 30rpx rgba(255, 143, 171, 0.28);
+  --radius-card: 24rpx;
+  --radius-pill: 999rpx;
+
+  background-color: var(--color-bg);
+  color: var(--color-text);
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", "Microsoft YaHei", sans-serif;
+  font-size: 28rpx;
+  line-height: 1.5;
+}
+
+view,
+text,
+image,
+button,
+input,
+textarea,
+scroll-view {
+  box-sizing: border-box;
+}
+
+/* 去掉原生 button 的默认边框与内边距 */
+button {
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  border-radius: 0;
+  font-size: inherit;
+  font-weight: inherit;
+  line-height: 1.4;
+  color: inherit;
+}
+button::after {
+  border: none;
+}
+
+/* ---------- 通用可爱风工具类 ---------- */
+.card {
+  background: var(--color-card);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-card);
+}
+
+.btn-primary {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 88rpx;
+  padding: 0 48rpx;
+  border-radius: var(--radius-pill);
+  background: linear-gradient(135deg, #FFA3BA 0%, #FF8FAB 60%, #FF7F9F 100%);
+  color: #FFFFFF;
+  font-size: 30rpx;
+  font-weight: 600;
+  letter-spacing: 2rpx;
+  box-shadow: var(--shadow-float);
+}
+.btn-primary--pressed {
+  transform: scale(0.97);
+  opacity: 0.92;
+}
+
+.btn-ghost {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 80rpx;
+  padding: 0 40rpx;
+  border-radius: var(--radius-pill);
+  background: var(--color-primary-light);
+  color: var(--color-text);
+  font-size: 28rpx;
+  font-weight: 600;
+}
+
+/* 圆角小标签 */
+.chip {
+  display: inline-flex;
+  align-items: center;
+  height: 36rpx;
+  padding: 0 14rpx;
+  border-radius: var(--radius-pill);
+  background: var(--color-primary-light);
+  color: #C25572;
+  font-size: 20rpx;
+  font-weight: 600;
+  line-height: 1;
+}
+.chip--cream {
+  background: var(--color-cream);
+  color: #A5712B;
+}
+
+/* 空状态 */
+.empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 80rpx 40rpx;
+  color: var(--color-text-sub);
+  font-size: 26rpx;
+}
+.empty__img {
+  width: 320rpx;
+  height: 266rpx;
+  margin-bottom: 24rpx;
+}
+.empty__text {
+  text-align: center;
+}
+
+/* 底部安全区 */
+.safe-bottom {
+  padding-bottom: constant(safe-area-inset-bottom);
+  padding-bottom: env(safe-area-inset-bottom);
+}

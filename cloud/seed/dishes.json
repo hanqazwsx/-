@@ -1,0 +1,12 @@
+{"name":"番茄炒蛋","categoryId":"cat_1","image":"/assets/images/default_dish.png","desc":"酸甜下饭，大厨拿手","tag":"招牌","inStock":true,"createTime":1734547200000}
+{"name":"可乐鸡翅","categoryId":"cat_1","image":"/assets/images/default_dish.png","desc":"甜咸入味，一抿脱骨","tag":"人气","inStock":true,"createTime":1734547260000}
+{"name":"宫保鸡丁","categoryId":"cat_1","image":"/assets/images/default_dish.png","desc":"微辣花生香，越吃越下饭","tag":"微辣","inStock":true,"createTime":1734547320000}
+{"name":"糖醋里脊","categoryId":"cat_1","image":"/assets/images/default_dish.png","desc":"外酥里嫩，酸甜可口","tag":"酸甜","inStock":false,"createTime":1734547380000}
+{"name":"拍黄瓜","categoryId":"cat_2","image":"/assets/images/default_dish.png","desc":"蒜香清爽，解腻小能手","tag":"清爽","inStock":true,"createTime":1734547440000}
+{"name":"口水鸡","categoryId":"cat_2","image":"/assets/images/default_dish.png","desc":"麻辣鲜香，嫩滑多汁","tag":"微辣","inStock":true,"createTime":1734547500000}
+{"name":"黄金蛋炒饭","categoryId":"cat_3","image":"/assets/images/default_dish.png","desc":"粒粒分明，蛋香满满","tag":"管饱","inStock":true,"createTime":1734547560000}
+{"name":"番茄牛腩面","categoryId":"cat_3","image":"/assets/images/default_dish.png","desc":"汤浓肉烂，暖暖一碗","tag":"暖胃","inStock":true,"createTime":1734547620000}
+{"name":"紫菜蛋花汤","categoryId":"cat_4","image":"/assets/images/default_dish.png","desc":"清淡鲜美，蛋花飘飘","tag":"清淡","inStock":true,"createTime":1734547680000}
+{"name":"玉米排骨汤","categoryId":"cat_4","image":"/assets/images/default_dish.png","desc":"慢炖两小时，清甜滋补","tag":"滋补","inStock":false,"createTime":1734547740000}
+{"name":"杨枝甘露","categoryId":"cat_5","image":"/assets/images/default_dish.png","desc":"芒果西柚，甜甜冰冰","tag":"冰爽","inStock":true,"createTime":1734547800000}
+{"name":"草莓大福","categoryId":"cat_5","image":"/assets/images/default_dish.png","desc":"软糯外皮，包着一整颗草莓","tag":"甜心","inStock":true,"createTime":1734547860000}

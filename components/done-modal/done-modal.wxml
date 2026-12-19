@@ -1,0 +1,41 @@
+<view wx:if="{{visible}}" class="dmodal-mask" catchtouchmove="noop">
+  <view class="dmodal">
+    <!-- 顶部厨师猫插画 -->
+    <view class="dmodal__hero">
+      <view class="dmodal__spark dmodal__spark--a">✦</view>
+      <view class="dmodal__spark dmodal__spark--b">✧</view>
+      <view class="dmodal__spark dmodal__spark--c">♥</view>
+      <image class="dmodal__cat" src="/assets/images/cat_chef.png" mode="aspectFit" />
+    </view>
+
+    <view class="dmodal__badge">🍽️ 后厨出餐啦</view>
+    <view class="dmodal__title">小可爱，你的菜做好啦，快来吃呀～</view>
+
+    <!-- 订单摘要 -->
+    <view wx:if="{{order && order.items && order.items.length}}" class="dmodal__summary">
+      <view class="dmodal__summary-head">
+        <text class="dmodal__summary-label">今日投喂</text>
+        <text class="dmodal__summary-count">共 {{order.totalCount}} 份</text>
+      </view>
+      <view class="dmodal__items">
+        <view
+          wx:for="{{order.items}}"
+          wx:for-item="food"
+          wx:key="dishId"
+          class="dmodal__item"
+        >
+          <text class="dmodal__item-name">{{food.name}}</text>
+          <text class="dmodal__item-count">× {{food.count}}</text>
+        </view>
+      </view>
+    </view>
+
+    <view class="dmodal__dots">
+      <view class="dmodal__dot"></view>
+      <view class="dmodal__dot dmodal__dot--pink"></view>
+      <view class="dmodal__dot"></view>
+    </view>
+
+    <button class="dmodal__btn" hover-class="dmodal__btn--pressed" bindtap="onConfirm">好哒，马上开吃</button>
+  </view>
+</view>

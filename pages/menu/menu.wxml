@@ -1,0 +1,270 @@
+<view class="page {{mode === 'mom' ? 'page--mom' : ''}}">
+  <!-- ===================== 顶部栏 + 角色切换 ===================== -->
+  <view class="header-wrap">
+    <view class="header">
+      <view class="header__left">
+        <view class="header__title">
+          <text class="header__paw">🐾</text>
+          <text>三人小馆</text>
+        </view>
+        <view class="header__sub">{{mode === 'mom' ? '爸妈辛苦啦，订单和菜单都在这里～' : '今天想吃点什么呀～'}}</view>
+      </view>
+
+      <view wx:if="{{mode === 'guest'}}" class="identity" bindtap="toggleIdentity">
+        <text class="identity__emoji">{{currentUser.emoji}}</text>
+        <text class="identity__name">{{currentUser.name}}</text>
+        <text class="identity__arrow {{identityOpen ? 'identity__arrow--up' : ''}}">▾</text>
+      </view>
+      <view wx:else class="mom-badge">
+        <text class="mom-badge__emoji">🍳</text>
+        <text class="mom-badge__text">后厨已解锁</text>
+      </view>
+    </view>
+
+    <!-- 角色切换：点菜模式 / 爸妈后厨 -->
+    <view class="role-switch">
+      <view
+        class="role-tab {{mode === 'guest' ? 'role-tab--active' : ''}}"
+        data-mode="guest"
+        bindtap="onSwitchMode"
+      >
+        <text class="role-tab__emoji">🍽️</text>
+        <text>点菜模式</text>
+      </view>
+      <view
+        class="role-tab role-tab--mom {{mode === 'mom' ? 'role-tab--active' : ''}}"
+        data-mode="mom"
+        bindtap="onSwitchMode"
+      >
+        <text class="role-tab__emoji">🍳</text>
+        <text>爸妈后厨</text>
+      </view>
+    </view>
+
+    <!-- 顶部轻量同步状态胶囊（替代原先遮挡内容的居中 Toast） -->
+    <view wx:if="{{mode === 'guest'}}" class="sync-bar">
+      <view class="sync-pill sync-pill--{{syncState}}">
+        <view class="sync-pill__dot"></view>
+        <text class="sync-pill__text">{{syncText}}</text>
+      </view>
+    </view>
+  </view>
+
+  <!-- ===================== 点菜模式 ===================== -->
+  <block wx:if="{{mode === 'guest'}}">
+    <!-- 身份切换下拉 -->
+    <view wx:if="{{identityOpen}}" class="identity-mask" bindtap="closeIdentity" catchtouchmove="noop"></view>
+    <view wx:if="{{identityOpen}}" class="identity-pop card">
+      <view class="identity-pop__tip">切换点餐人</view>
+      <view
+        wx:for="{{users}}"
+        wx:key="id"
+        class="identity-option {{item.id === currentUser.id ? 'identity-option--active' : ''}}"
+        data-id="{{item.id}}"
+        bindtap="onSelectUser"
+      >
+        <view class="identity-option__emoji-wrap">
+          <text class="identity-option__emoji">{{item.emoji}}</text>
+        </view>
+        <view class="identity-option__info">
+          <view class="identity-option__name">{{item.name}}</view>
+          <view wx:if="{{item.roleLabel}}" class="identity-option__role">{{item.roleLabel}}</view>
+        </view>
+        <text wx:if="{{item.id === currentUser.id}}" class="identity-option__check">✓</text>
+      </view>
+    </view>
+
+    <!-- 主体：左分类 + 右菜品 -->
+    <view class="body">
+      <!-- 左侧分类导航 -->
+      <scroll-view class="cat-nav" scroll-y enhanced show-scrollbar="{{false}}">
+        <view
+          wx:for="{{categories}}"
+          wx:key="id"
+          class="cat-item {{item.id === activeCategoryId ? 'cat-item--active' : ''}}"
+          data-id="{{item.id}}"
+          bindtap="onSelectCategory"
+        >
+          <text class="cat-item__icon">{{item.icon}}</text>
+          <text class="cat-item__name">{{item.name}}</text>
+        </view>
+        <view class="cat-nav__pad"></view>
+      </scroll-view>
+
+      <!-- 右侧菜品列表 -->
+      <scroll-view class="dish-scroll" scroll-y enhanced show-scrollbar="{{false}}">
+        <view wx:if="{{!loading}}" class="dish-head">
+          <text class="dish-head__title">{{activeCategoryName}}</text>
+          <text class="dish-head__count">共 {{displayDishes.length}} 道</text>
+        </view>
+
+        <!-- 加载中 -->
+        <view wx:if="{{loading}}" class="loading">
+          <view class="loading__dot"></view>
+          <text class="loading__text">菜单马上就好～</text>
+        </view>
+
+        <!-- 菜品卡片 -->
+        <block wx:elif="{{displayDishes.length}}">
+          <view
+            wx:for="{{displayDishes}}"
+            wx:key="id"
+            class="dish-card card {{item.inStock ? '' : 'dish-card--soldout'}}"
+            data-id="{{item.id}}"
+            bindtap="onTapDishCard"
+          >
+            <image class="dish-card__img" src="{{item.image}}" mode="aspectFill" />
+
+            <view class="dish-card__info">
+              <view class="dish-card__top">
+                <text class="dish-card__name">{{item.name}}</text>
+                <text wx:if="{{item.tag}}" class="chip dish-card__tag">{{item.tag}}</text>
+              </view>
+              <text class="dish-card__desc">{{item.desc || '大厨拿手好菜～'}}</text>
+
+              <view class="dish-card__bottom">
+                <text class="dish-card__hint">{{item.inStock ? '现点现做' : '下次早点来哦'}}</text>
+
+                <!-- 有货：加购 / 步进器 -->
+                <view wx:if="{{item.inStock}}" class="stepper" catchtap="noop">
+                  <view
+                    wx:if="{{item.count > 0}}"
+                    class="stepper__btn stepper__btn--minus"
+                    data-id="{{item.id}}"
+                    catchtap="onMinusDish"
+                  >−</view>
+                  <text wx:if="{{item.count > 0}}" class="stepper__count">{{item.count}}</text>
+                  <view
+                    class="stepper__btn stepper__btn--plus"
+                    data-id="{{item.id}}"
+                    catchtap="onAddDish"
+                  >+</view>
+                </view>
+                <!-- 售罄：禁用加购按钮 -->
+                <view wx:else class="stepper__btn stepper__btn--disabled">+</view>
+              </view>
+            </view>
+
+            <!-- 已售罄印章 -->
+            <view wx:if="{{!item.inStock}}" class="soldout-stamp">已售罄</view>
+          </view>
+        </block>
+
+        <!-- 空分类 -->
+        <view wx:elif="{{!loading}}" class="empty">
+          <image class="empty__img" src="/assets/images/empty_cart.png" mode="aspectFit" />
+          <text class="empty__text">{{categories.length ? '这个分类还没有菜哦～' : '还没有分类，等爸妈后厨上新吧～'}}</text>
+        </view>
+
+        <view class="dish-scroll__pad"></view>
+      </scroll-view>
+    </view>
+
+    <!-- 已选清单抽屉 -->
+    <view wx:if="{{drawerOpen}}" class="drawer-mask" bindtap="closeDrawer" catchtouchmove="noop"></view>
+
+    <view wx:if="{{drawerOpen}}" class="drawer">
+      <view class="drawer__head">
+        <view class="drawer__title-wrap">
+          <text class="drawer__title">已选菜品</text>
+          <text class="drawer__count">共 {{totalCount}} 份</text>
+        </view>
+        <view class="drawer__clear" bindtap="onClearCart">一键清空</view>
+      </view>
+
+      <scroll-view class="drawer__list" scroll-y>
+        <view wx:for="{{cartList}}" wx:key="dishId" class="cart-item">
+          <image class="cart-item__img" src="{{item.image}}" mode="aspectFill" />
+          <view class="cart-item__info">
+            <text class="cart-item__name">{{item.name}}</text>
+            <text wx:if="{{item.tag}}" class="cart-item__tag">{{item.tag}}</text>
+          </view>
+          <view class="stepper">
+            <view class="stepper__btn stepper__btn--minus" data-id="{{item.dishId}}" bindtap="onMinusDish">−</view>
+            <text class="stepper__count">{{item.count}}</text>
+            <view class="stepper__btn stepper__btn--plus" data-id="{{item.dishId}}" bindtap="onAddDish">+</view>
+          </view>
+        </view>
+
+        <view class="remark">
+          <text class="remark__label">给大厨捎句话</text>
+          <input
+            class="remark__input"
+            placeholder="少放辣、不要香菜…（选填）"
+            placeholder-class="remark__placeholder"
+            value="{{remark}}"
+            maxlength="50"
+            bindinput="onRemarkInput"
+          />
+        </view>
+      </scroll-view>
+    </view>
+
+    <!-- 底部悬浮购物车 -->
+    <view class="cart-bar">
+      <view class="cart-bar__left" bindtap="toggleDrawer">
+        <view class="cart-bar__icon {{totalCount > 0 ? 'cart-bar__icon--active' : ''}}">
+          <text class="cart-bar__emoji">🧺</text>
+          <view wx:if="{{totalCount > 0}}" class="cart-bar__badge">{{totalCount}}</view>
+        </view>
+        <view class="cart-bar__text">
+          <text class="cart-bar__main">{{totalCount > 0 ? '已选 ' + totalCount + ' 份美味' : '购物车还是空的哦'}}</text>
+          <text class="cart-bar__sub">{{totalCount > 0 ? '点这里看看选了啥' : '挑几道喜欢的菜吧～'}}</text>
+        </view>
+      </view>
+      <button
+        class="cart-bar__submit {{totalCount === 0 ? 'cart-bar__submit--disabled' : ''}}"
+        hover-class="cart-bar__submit--pressed"
+        bindtap="onSubmitOrder"
+      >选好啦，开吃！</button>
+    </view>
+
+    <!-- 下单成功弹窗（自定义组件） -->
+    <success-modal
+      visible="{{modalVisible}}"
+      count="{{modalCount}}"
+      bind:confirm="onModalConfirm"
+    />
+
+    <!-- 后厨做好啦提醒弹窗（小可爱端） -->
+    <done-modal
+      visible="{{doneModalVisible}}"
+      order="{{doneModalOrder}}"
+      bind:confirm="onDoneModalConfirm"
+    />
+  </block>
+
+  <!-- ===================== 爸妈后厨 ===================== -->
+  <kitchen-dashboard
+    wx:else
+    class="kitchen-panel"
+    bind:lock="onKitchenLock"
+    bind:change-passcode="onKitchenChangePasscode"
+  />
+
+  <!-- ===================== 后厨口令弹窗 ===================== -->
+  <view wx:if="{{passcodeVisible}}" class="passcode-mask" bindtap="closePasscode" catchtouchmove="noop"></view>
+  <view wx:if="{{passcodeVisible}}" class="passcode-pop">
+    <view class="passcode-pop__emoji">{{passcodeMode === 'set' ? '🔐' : '🍳'}}</view>
+    <view class="passcode-pop__title">{{passcodeMode === 'set' ? '设置后厨新口令' : '进入爸妈后厨'}}</view>
+    <view class="passcode-pop__sub">{{passcodeMode === 'set' ? '改完要记牢哦，下次进后厨要用～' : '输入口令解锁，本机会记住身份直到锁定后厨'}}</view>
+    <input
+      class="passcode-pop__input"
+      type="number"
+      password="{{true}}"
+      maxlength="6"
+      value="{{passcodeInput}}"
+      focus="{{passcodeVisible}}"
+      placeholder="请输入口令"
+      placeholder-class="passcode-pop__placeholder"
+      bindinput="onPasscodeInput"
+      bindconfirm="submitPasscode"
+    />
+    <view wx:if="{{passcodeError}}" class="passcode-pop__error">{{passcodeError}}</view>
+    <view wx:if="{{passcodeHint}}" class="passcode-pop__hint">{{passcodeHint}}</view>
+    <view class="passcode-pop__btns">
+      <button class="passcode-btn passcode-btn--cancel" hover-class="passcode-btn--pressed" bindtap="closePasscode">再想想</button>
+      <button class="passcode-btn passcode-btn--ok" hover-class="passcode-btn--pressed" bindtap="submitPasscode">{{passcodeMode === 'set' ? '保存口令' : '解锁进后厨'}}</button>
+    </view>
+  </view>
+</view>

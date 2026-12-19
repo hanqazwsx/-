@@ -1,0 +1,6 @@
+{
+  "navigationBarTitleText": "订单记录",
+  "usingComponents": {
+    "done-modal": "/components/done-modal/done-modal"
+  }
+}

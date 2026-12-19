@@ -1,0 +1,160 @@
+<view class="page">
+  <!-- ===================== 顶部栏 ===================== -->
+  <view class="header">
+    <view class="header__left">
+      <view class="header__title">
+        <text class="header__emoji">🍚</text>
+        <text>干饭记录</text>
+      </view>
+      <view class="header__sub">看看大厨做到哪一步啦～</view>
+    </view>
+    <view class="header__right">
+      <!-- 顶部轻量同步状态胶囊（替代原先遮挡卡片的重连 Toast） -->
+      <view class="sync-pill sync-pill--{{syncState}}">
+        <view class="sync-pill__dot"></view>
+        <text class="sync-pill__text">{{syncText}}</text>
+      </view>
+      <view class="header__pill">共 {{counts.all}} 单</view>
+    </view>
+  </view>
+
+  <!-- 后厨做好啦顶部横幅 -->
+  <view wx:if="{{doneBannerVisible}}" class="done-banner">
+    <image class="done-banner__img" src="/assets/images/cat_chef.png" mode="aspectFit" />
+    <view class="done-banner__body">
+      <text class="done-banner__title">小可爱，你的菜做好啦，快来吃呀～</text>
+      <text wx:if="{{doneBannerSummary}}" class="done-banner__sub">{{doneBannerSummary}}</text>
+    </view>
+    <view class="done-banner__close" bindtap="onDismissDoneBanner">×</view>
+  </view>
+
+  <!-- 状态筛选 -->
+  <view class="filters">
+    <view
+      wx:for="{{filters}}"
+      wx:key="key"
+      class="filter {{item.key === activeFilter ? 'filter--active' : ''}}"
+      data-key="{{item.key}}"
+      bindtap="onFilterChange"
+    >
+      <text>{{item.label}}</text>
+      <text class="filter__count">{{item.count}}</text>
+    </view>
+  </view>
+
+  <!-- 日期筛选 + 清空已完成历史（只删 done，不碰准备中） -->
+  <view class="date-bar">
+    <scroll-view class="date-filters" scroll-x enhanced show-scrollbar="{{false}}">
+      <view class="date-filter-row">
+        <view
+          wx:for="{{dateFilters}}"
+          wx:key="key"
+          class="date-filter {{item.key === activeDateKey ? 'date-filter--active' : ''}}"
+          data-key="{{item.key}}"
+          bindtap="onDateFilterChange"
+        >
+          <text>{{item.label}}</text>
+          <text class="date-filter__count">{{item.count}}</text>
+        </view>
+      </view>
+    </scroll-view>
+    <view wx:if="{{totalDoneCount > 0}}" class="history-clear" bindtap="onClearDoneOrders">清空已完成</view>
+  </view>
+
+  <!-- ===================== 订单列表 ===================== -->
+  <!-- 加载中 -->
+  <view wx:if="{{loading}}" class="loading">
+    <view class="loading__dot"></view>
+    <text class="loading__text">正在翻看订单本…</text>
+  </view>
+
+  <!-- 订单卡片（按日期分组） -->
+  <block wx:elif="{{orderGroups.length}}">
+    <view
+      wx:for="{{orderGroups}}"
+      wx:for-item="group"
+      wx:key="dateKey"
+      class="date-group"
+    >
+      <view class="date-group__head">
+        <text class="date-group__dot"></text>
+        <text class="date-group__label">{{group.dateLabel}}</text>
+        <text class="date-group__count">{{group.orders.length}} 单</text>
+      </view>
+
+      <view
+        wx:for="{{group.orders}}"
+        wx:for-item="item"
+        wx:key="id"
+        class="order-card card {{item.isDone ? 'order-card--done' : ''}} {{item.justDone ? 'order-card--fresh' : ''}}"
+      >
+        <!-- 卡片头部：点餐人 + 时间 + 状态标签 -->
+        <view class="order-card__head">
+          <view class="order-card__user">
+            <view class="avatar">{{item.userEmoji}}</view>
+            <view class="order-card__user-info">
+              <text class="order-card__name">{{item.userName}}</text>
+              <text class="order-card__time">{{item.timeText}}</text>
+            </view>
+          </view>
+          <view class="status {{item.isDone ? 'status--done' : 'status--preparing'}} {{item.justDone ? 'status--fresh' : ''}}">
+            <view wx:if="{{!item.isDone}}" class="status__dot"></view>
+            <text wx:else class="status__check">{{item.justDone ? '✨' : '✓'}}</text>
+            <text>{{item.justDone ? '已做好' : item.statusLabel}}</text>
+          </view>
+        </view>
+
+        <!-- 菜品明细 -->
+        <view class="order-card__items">
+          <view
+            wx:for="{{item.items}}"
+            wx:for-item="food"
+            wx:key="dishId"
+            class="order-item"
+          >
+            <text class="order-item__name">{{food.name}}</text>
+            <text class="order-item__count">× {{food.count}}</text>
+          </view>
+        </view>
+
+        <!-- 备注 -->
+        <view wx:if="{{item.remark}}" class="order-card__remark">
+          <text class="order-card__remark-label">备注</text>
+          <text class="order-card__remark-text">{{item.remark}}</text>
+        </view>
+
+        <!-- 卡片底部：份数 + 状态提示（标记完成请到「爸妈后厨」） -->
+        <view class="order-card__foot">
+          <text class="order-card__total">共 {{item.totalCount}} 份美味</text>
+          <view class="order-card__foot-right">
+            <text wx:if="{{!item.isDone}}" class="order-card__waiting">大厨正在努力烹饪中～</text>
+            <text wx:elif="{{item.justDone}}" class="order-card__ready">已做好，趁热吃最香啦～</text>
+            <text wx:else class="order-card__finished">已投喂完成 🎉</text>
+            <view
+              wx:if="{{item.isDone}}"
+              class="order-delete-btn"
+              data-id="{{item.id}}"
+              bindtap="onDeleteOrder"
+            >删除</view>
+          </view>
+        </view>
+      </view>
+    </view>
+  </block>
+
+  <!-- 空状态 -->
+  <view wx:else class="empty">
+    <image class="empty__img" src="/assets/images/empty_cart.png" mode="aspectFit" />
+    <text class="empty__text">{{counts.all ? '这个状态下还没有订单哦～' : '还没有订单哦，去点几道喜欢的菜吧～'}}</text>
+    <view wx:if="{{!counts.all && activeDateKey === 'all'}}" class="empty__btn" hover-class="empty__btn--pressed" bindtap="goMenu">去点菜</view>
+  </view>
+
+  <view class="page__pad"></view>
+
+  <!-- 后厨做好啦提醒弹窗 -->
+  <done-modal
+    visible="{{doneModalVisible}}"
+    order="{{doneModalOrder}}"
+    bind:confirm="onDoneModalConfirm"
+  />
+</view>

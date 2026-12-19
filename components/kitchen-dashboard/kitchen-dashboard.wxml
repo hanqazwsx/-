@@ -1,0 +1,368 @@
+<view class="kd">
+  <!-- ===================== 后厨顶部 ===================== -->
+  <view class="kd-hero">
+    <view class="kd-hero__deco kd-hero__deco--a">✦</view>
+    <view class="kd-hero__deco kd-hero__deco--b">♥</view>
+    <view class="kd-hero__text">
+      <view class="kd-hero__title">今日后厨 🍳</view>
+      <view class="kd-hero__sub">共 {{orderCounts.all}} 单 · 待处理 {{orderCounts.preparing}} 单</view>
+    </view>
+    <view class="kd-hero__actions">
+      <view class="kd-hero__btn" bindtap="onChangePasscode">修改口令</view>
+      <view class="kd-hero__btn kd-hero__btn--lock" bindtap="onLock">锁定后厨</view>
+    </view>
+  </view>
+
+  <!-- ===================== 最新订单 ===================== -->
+  <view class="kd-section">
+    <view class="kd-section__head">
+      <view class="kd-section__title-wrap">
+        <text class="kd-section__title">最新订单</text>
+        <view class="kd-live kd-live--{{syncState}}">
+          <view class="kd-live__dot"></view>
+          <text class="kd-live__text">{{syncText}}</text>
+        </view>
+      </view>
+    </view>
+
+    <!-- 订单筛选 -->
+    <view class="kd-filters">
+      <view
+        wx:for="{{orderFilters}}"
+        wx:key="key"
+        class="kd-filter {{item.key === activeOrderFilter ? 'kd-filter--active' : ''}}"
+        data-key="{{item.key}}"
+        bindtap="onOrderFilterChange"
+      >
+        <text>{{item.label}}</text>
+        <text class="kd-filter__count">{{item.count}}</text>
+      </view>
+    </view>
+
+    <!-- 日期筛选 + 清空已完成历史（只删 done，不碰准备中） -->
+    <view class="kd-date-bar">
+      <scroll-view class="kd-date-filters" scroll-x enhanced show-scrollbar="{{false}}">
+        <view class="kd-date-filter-row">
+          <view
+            wx:for="{{dateFilters}}"
+            wx:key="key"
+            class="kd-date-filter {{item.key === activeDateKey ? 'kd-date-filter--active' : ''}}"
+            data-key="{{item.key}}"
+            bindtap="onDateFilterChange"
+          >
+            <text>{{item.label}}</text>
+            <text class="kd-date-filter__count">{{item.count}}</text>
+          </view>
+        </view>
+      </scroll-view>
+      <view wx:if="{{totalDoneCount > 0}}" class="kd-clear-done" bindtap="onClearDoneOrders">清空已完成</view>
+    </view>
+
+    <!-- 加载中 -->
+    <view wx:if="{{loading}}" class="kd-loading">
+      <view class="kd-loading__dot"></view>
+      <text class="kd-loading__text">正在看看订单本…</text>
+    </view>
+
+    <!-- 订单卡片（按日期分组） -->
+    <block wx:elif="{{displayOrderGroups.length}}">
+      <view
+        wx:for="{{displayOrderGroups}}"
+        wx:for-item="group"
+        wx:key="dateKey"
+        class="kd-date-group"
+      >
+        <view class="kd-date-group__head">
+          <text class="kd-date-group__dot"></text>
+          <text class="kd-date-group__label">{{group.dateLabel}}</text>
+          <text class="kd-date-group__count">{{group.orders.length}} 单</text>
+        </view>
+
+        <view
+          wx:for="{{group.orders}}"
+          wx:for-item="item"
+          wx:key="id"
+          class="kd-order card {{item.isDone ? 'kd-order--done' : 'kd-order--pending'}}"
+        >
+          <view class="kd-order__head">
+            <view class="kd-order__user">
+              <view class="kd-order__avatar">{{item.userEmoji}}</view>
+              <view class="kd-order__user-info">
+                <text class="kd-order__name">{{item.userName || '小可爱'}}</text>
+                <text class="kd-order__time">{{item.timeText}}</text>
+              </view>
+            </view>
+            <view class="kd-order__status {{item.isDone ? 'kd-order__status--done' : ''}}">
+              <text class="kd-order__status-dot"></text>
+              <text>{{item.statusLabel}}</text>
+            </view>
+          </view>
+
+          <view class="kd-order__items">
+            <view wx:for="{{item.items}}" wx:for-item="food" wx:key="dishId" class="kd-order__item">
+              <text class="kd-order__item-name">{{food.name}}</text>
+              <text class="kd-order__item-count">× {{food.count}}</text>
+            </view>
+          </view>
+
+          <view wx:if="{{item.remark}}" class="kd-order__remark">
+            <text class="kd-order__remark-label">备注</text>
+            <text class="kd-order__remark-text">{{item.remark}}</text>
+          </view>
+
+          <view class="kd-order__foot">
+            <text class="kd-order__total">共 {{item.totalCount}} 份</text>
+            <view class="kd-order__actions">
+              <view
+                wx:if="{{!item.isDone}}"
+                class="kd-done-btn"
+                hover-class="kd-done-btn--pressed"
+                data-id="{{item.id}}"
+                bindtap="onMarkDone"
+              >标记已完成</view>
+              <view wx:else class="kd-order__finished">已投喂完成 🎉</view>
+              <view
+                wx:if="{{item.isDone}}"
+                class="kd-order__delete"
+                data-id="{{item.id}}"
+                bindtap="onDeleteOrder"
+              >删除</view>
+            </view>
+          </view>
+        </view>
+      </view>
+    </block>
+
+    <!-- 订单空状态 -->
+    <view wx:elif="{{!loading}}" class="kd-empty">
+      <image class="kd-empty__img" src="/assets/images/empty_cart.png" mode="aspectFit" />
+      <text class="kd-empty__text">{{emptyOrderText}}</text>
+    </view>
+  </view>
+
+  <!-- ===================== 菜品管理 ===================== -->
+  <view class="kd-section">
+    <view class="kd-section__head">
+      <view class="kd-section__title-wrap">
+        <text class="kd-section__title">菜品管理</text>
+      </view>
+      <button class="kd-add-btn" hover-class="kd-add-btn--pressed" bindtap="openForm">＋ 新增菜品</button>
+    </view>
+
+    <!-- 数据小统计 -->
+    <view class="kd-stats">
+      <view class="kd-stat">
+        <text class="kd-stat__num">{{stats.total}}</text>
+        <text class="kd-stat__label">全部菜品</text>
+      </view>
+      <view class="kd-stat__line"></view>
+      <view class="kd-stat">
+        <text class="kd-stat__num kd-stat__num--pink">{{stats.inStock}}</text>
+        <text class="kd-stat__label">有货</text>
+      </view>
+      <view class="kd-stat__line"></view>
+      <view class="kd-stat">
+        <text class="kd-stat__num kd-stat__num--grey">{{stats.soldOut}}</text>
+        <text class="kd-stat__label">已售罄</text>
+      </view>
+    </view>
+
+    <!-- 分类管理：新增分类 / 删除空分类 -->
+    <view class="kd-cat-manage">
+      <view class="kd-cat-manage__head">
+        <text class="kd-cat-manage__title">分类管理</text>
+        <text class="kd-cat-manage__hint">点 × 可删除空分类</text>
+      </view>
+      <scroll-view class="kd-cat-scroll" scroll-x enhanced show-scrollbar="{{false}}">
+        <view class="kd-cat-row">
+          <view wx:for="{{categories}}" wx:key="id" class="kd-cat-chip">
+            <text class="kd-cat-chip__name">{{item.icon}} {{item.name}}</text>
+            <view
+              class="kd-cat-chip__del"
+              data-id="{{item.id}}"
+              catchtap="onDeleteCategory"
+            >×</view>
+          </view>
+          <view
+            class="kd-cat-add"
+            hover-class="kd-cat-add--pressed"
+            bindtap="onAddCategory"
+          >＋ 新增分类</view>
+        </view>
+      </scroll-view>
+    </view>
+
+    <view class="kd-list">
+      <!-- 加载中 -->
+      <view wx:if="{{loading}}" class="kd-loading">
+        <view class="kd-loading__dot"></view>
+        <text class="kd-loading__text">正在翻看菜单本…</text>
+      </view>
+
+      <block wx:elif="{{dishes.length}}">
+        <view
+          wx:for="{{dishes}}"
+          wx:key="id"
+          class="kd-dish card {{item.inStock ? '' : 'kd-dish--soldout'}}"
+        >
+          <image class="kd-dish__img" src="{{item.image}}" mode="aspectFill" />
+
+          <view class="kd-dish__info">
+            <view class="kd-dish__top">
+              <text class="kd-dish__name">{{item.name}}</text>
+              <text wx:if="{{item.tag}}" class="chip kd-dish__tag">{{item.tag}}</text>
+            </view>
+            <text class="kd-dish__cat">{{item.categoryIcon}} {{item.categoryName}}</text>
+            <text class="kd-dish__desc">{{item.desc || '还没有写简介哦～'}}</text>
+          </view>
+
+          <view class="kd-dish__actions">
+            <view class="kd-stock">
+              <text class="kd-stock__label {{item.inStock ? 'kd-stock__label--on' : ''}}">{{item.inStock ? '有货' : '已售罄'}}</text>
+              <switch
+                class="kd-stock__switch"
+                checked="{{item.inStock}}"
+                color="#FF8FAB"
+                data-id="{{item.id}}"
+                bindchange="onToggleStock"
+              />
+            </view>
+            <view class="kd-delete-btn" data-id="{{item.id}}" bindtap="onDeleteDish">删除</view>
+          </view>
+        </view>
+      </block>
+
+      <!-- 菜品空状态 -->
+      <view wx:else class="kd-empty">
+        <image class="kd-empty__img" src="/assets/images/empty_cart.png" mode="aspectFit" />
+        <text class="kd-empty__text">菜单还是空的，先导入示例菜或点右上角上新吧～</text>
+        <view
+          class="kd-seed-btn {{seeding ? 'kd-seed-btn--disabled' : ''}}"
+          bindtap="onSeedDishes"
+        >{{seeding ? '导入中…' : '一键导入示例菜单'}}</view>
+      </view>
+    </view>
+  </view>
+
+  <view class="kd-pad"></view>
+
+  <!-- ===================== 新增菜品弹窗 ===================== -->
+  <view wx:if="{{showForm}}" class="kd-form-mask" bindtap="closeForm" catchtouchmove="noop"></view>
+
+  <view wx:if="{{showForm}}" class="kd-form-sheet">
+    <view class="kd-form-sheet__head">
+      <view class="kd-form-sheet__title-wrap">
+        <text class="kd-form-sheet__emoji">🍲</text>
+        <text class="kd-form-sheet__title">新增一道美味</text>
+      </view>
+      <view class="kd-form-sheet__close" bindtap="closeForm">×</view>
+    </view>
+
+    <scroll-view class="kd-form-sheet__body" scroll-y>
+      <!-- 菜品名称 -->
+      <view class="kd-form-item">
+        <view class="kd-form-item__label">
+          <text>菜品名称</text>
+          <text class="kd-form-item__required">*</text>
+        </view>
+        <input
+          class="kd-form-input"
+          value="{{form.name}}"
+          data-field="name"
+          bindinput="onFormInput"
+          placeholder="比如：爸妈牌红烧肉"
+          placeholder-class="kd-form-placeholder"
+          maxlength="20"
+        />
+      </view>
+
+      <!-- 所属分类 -->
+      <view class="kd-form-item">
+        <view class="kd-form-item__label">
+          <text>所属分类</text>
+          <text class="kd-form-item__required">*</text>
+        </view>
+        <picker
+          mode="selector"
+          range="{{categoryLabels}}"
+          value="{{form.categoryIndex}}"
+          disabled="{{!categoryLabels.length}}"
+          bindchange="onCategoryChange"
+        >
+          <view class="kd-form-picker">
+            <text class="kd-form-picker__value">{{categoryLabels[form.categoryIndex] || '还没有分类，请先点下方新增分类'}}</text>
+            <text class="kd-form-picker__arrow">▾</text>
+          </view>
+        </picker>
+        <view class="kd-form-cat-actions">
+          <view
+            class="kd-form-add-cat"
+            hover-class="kd-form-add-cat--pressed"
+            bindtap="onAddCategoryFromForm"
+          >＋ 新增分类</view>
+        </view>
+      </view>
+
+      <!-- 口味标签 -->
+      <view class="kd-form-item">
+        <view class="kd-form-item__label">
+          <text>口味标签</text>
+          <text class="kd-form-item__optional">（选填）</text>
+        </view>
+        <input
+          class="kd-form-input"
+          value="{{form.tag}}"
+          data-field="tag"
+          bindinput="onFormInput"
+          placeholder="如：招牌、微辣、甜心"
+          placeholder-class="kd-form-placeholder"
+          maxlength="6"
+        />
+      </view>
+
+      <!-- 菜品简介 -->
+      <view class="kd-form-item">
+        <view class="kd-form-item__label">
+          <text>菜品简介</text>
+          <text class="kd-form-item__optional">（选填）</text>
+        </view>
+        <input
+          class="kd-form-input"
+          value="{{form.desc}}"
+          data-field="desc"
+          bindinput="onFormInput"
+          placeholder="一句话夸夸这道菜～"
+          placeholder-class="kd-form-placeholder"
+          maxlength="30"
+        />
+      </view>
+
+      <!-- 菜品图片 -->
+      <view class="kd-form-item">
+        <view class="kd-form-item__label">
+          <text>菜品图片</text>
+          <text class="kd-form-item__optional">（选填，不选则用默认图）</text>
+        </view>
+        <view class="kd-form-image">
+          <view class="kd-form-image__wrap" bindtap="onChooseImage">
+            <image class="kd-form-image__img" src="{{form.image || defaultImage}}" mode="aspectFill" />
+            <view class="kd-form-image__mask">{{uploadingImage ? '上传中…' : '📷 选一张'}}</view>
+          </view>
+          <view class="kd-form-image__side">
+            <text class="kd-form-image__tip">{{form.imageFallback ? '图片上传失败，已先用默认可爱图保存，可随时重新选择～' : form.image ? (isCloud ? '已上传到云端，另一台手机也能看到啦～' : '已选好图片啦～') : '还没选图，先用小饭碗默认图'}}</text>
+            <view wx:if="{{form.image && !form.imageFallback}}" class="kd-form-image__restore" bindtap="onRemoveImage">恢复默认图</view>
+          </view>
+        </view>
+      </view>
+    </scroll-view>
+
+    <view class="kd-form-sheet__footer">
+      <button class="kd-form-btn kd-form-btn--cancel" hover-class="kd-form-btn--pressed" bindtap="closeForm">再想想</button>
+      <button
+        class="kd-form-btn kd-form-btn--save {{saving || uploadingImage ? 'kd-form-btn--disabled' : ''}}"
+        hover-class="kd-form-btn--pressed"
+        bindtap="submitForm"
+      >{{saving ? '保存中…' : '保存上新'}}</button>
+    </view>
+  </view>
+</view>
