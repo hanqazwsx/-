@@ -20,13 +20,95 @@ const EMPTY_FORM = {
   desc: '',
   categoryIndex: 0,
   image: '',
+  inStock: true,
   imageFallback: false,
+  imageFallbackType: '', // '' | 'default' | 'temp' | 'kept'
+  imageSource: '', // '' | 'existing' | 'cloud' | 'local' | 'temp' | 'default'
+  originalImage: '',
+  imageTip: '还没选图，先用小饭碗默认图',
 }
 
 const EMPTY_ORDER_TEXT = {
   [ORDER_STATUS.PREPARING]: '暂时没有待处理的订单，歇一会儿吧～',
   [ORDER_STATUS.DONE]: '还没有已完成的订单哦～',
   all: '还没有人点菜哦～',
+}
+
+/** 提取错误里的完整字段，便于控制台统一排查 */
+function errorInfo(err) {
+  return {
+    errMsg: err && err.errMsg,
+    errCode: err && err.errCode,
+    code: err && err.code,
+    message: err && err.message,
+    raw: err,
+  }
+}
+
+function errorText(err) {
+  if (!err) return ''
+  const parts = []
+  if (err.errCode !== undefined && err.errCode !== null) parts.push(String(err.errCode))
+  if (err.code !== undefined && err.code !== null) parts.push(String(err.code))
+  if (err.errMsg) parts.push(String(err.errMsg))
+  if (err.message) parts.push(String(err.message))
+  if (!parts.length && typeof err === 'string') parts.push(err)
+  return parts.join(' ')
+}
+
+/** 识别本地临时路径：重启 / 换设备后可能失效，云端菜品不应长期保存这类地址 */
+function isTempImagePath(path) {
+  const value = String(path || '')
+  if (!value) return false
+  return (
+    /^(wxfile:\/\/tmp|https?:\/\/tmp|file:\/\/.*\/tmp)/i.test(value) ||
+    /(?:^|[\\/])tmp(?:[\\/_-]|$)/i.test(value) ||
+    /tmp_[a-z0-9]/i.test(value)
+  )
+}
+
+/** 选图失败：区分用户取消、相册权限未开启与系统异常 */
+function describeChooseImageError(err) {
+  if (err && err.errCode === 'CHOOSE_API_UNAVAILABLE') {
+    return { cancel: false, toast: '当前环境不支持选图，已保留当前图片' }
+  }
+  if (err && err.errCode === 'NO_TEMP_FILE_PATH') {
+    return { cancel: false, toast: '没拿到图片，请再选一次试试～' }
+  }
+  const lower = errorText(err).toLowerCase()
+  if (/cancel|取消/.test(lower)) return { cancel: true, toast: '' }
+  if (/auth deny|auth denied|authorize|permission|权限|scope|album|相册/.test(lower)) {
+    return { cancel: false, toast: '相册权限未开启，请在设置中允许访问相册' }
+  }
+  if (/system|系统/.test(lower)) {
+    return { cancel: false, toast: '系统暂不支持选图，请稍后重试或先用默认可爱图' }
+  }
+  return { cancel: false, toast: '选择图片失败，请稍后重试或先用默认可爱图' }
+}
+
+/** 上传失败：给出简短明确原因，供 Toast 与表单提示复用 */
+function describeUploadError(err, isCloud) {
+  const code = err && err.errCode
+  const lower = errorText(err).toLowerCase()
+  if (code === 'CLOUD_ENV_EMPTY') return '未配置云环境'
+  if (code === 'CLOUD_UNAVAILABLE') return '当前微信不支持云开发'
+  if (code === 'CLOUD_NOT_READY') return '云开发未就绪'
+  if (code === 'UPLOAD_TIMEOUT' || /timeout|超时/.test(lower)) return '图片上传超时'
+  if (code === 'CLOUD_STORAGE_RLS_DENIED' || /rls|row[-\s]?level security|policy denied|denied access/.test(lower)) {
+    return '云存储上传失败（存储桶 RLS 策略未放行）'
+  }
+  if (code === 'CLOUD_STORAGE_PERMISSION_DENIED' || /permission|权限|-502003|not authorized|forbidden|403/.test(lower)) {
+    return '云存储上传失败（没有上传权限）'
+  }
+  if (code === 'CLOUD_ENV_UNAVAILABLE' || /invalid env|environment not found|-404011|-501000/.test(lower)) {
+    return '云存储上传失败（云环境不可用）'
+  }
+  if (code === 'UPLOAD_NETWORK_FAILED' || /network|网络|request:fail/.test(lower)) {
+    return '云存储上传失败（网络异常）'
+  }
+  if (code === 'UPLOAD_NO_FILE_ID') return '云存储上传失败（未返回文件地址）'
+  if (code === 'LOCAL_IMAGE_SAVE_FAILED') return '本地图片保存失败'
+  return isCloud ? '云存储上传失败' : '本地图片保存失败'
 }
 
 Component({
@@ -64,8 +146,10 @@ Component({
     stats: { total: 0, inStock: 0, soldOut: 0 },
     seeding: false,
 
-    // 新增菜品表单
+    // 新增 / 编辑菜品表单（复用同一弹窗）
     showForm: false,
+    formMode: 'add', // 'add' | 'edit'
+    editingDishId: '',
     saving: false,
     uploadingImage: false,
     form: Object.assign({}, EMPTY_FORM),
@@ -747,19 +831,71 @@ Component({
       }
     },
 
-    /* ============================ 新增菜品表单 ============================ */
+    /* ============================ 新增 / 编辑菜品表单 ============================ */
+
+    buildExistingImageTip(image) {
+      const src = String(image || '')
+      if (!src) return '还没选图，先用小饭碗默认图'
+      if (src === api.DEFAULT_DISH_IMAGE) return '当前使用内置默认可爱图，可重新选图替换～'
+      if (isTempImagePath(src)) return '当前图片是本地临时路径，重启/换设备后可能失效，建议重新选图上传～'
+      if (/^cloud:\/\//i.test(src)) return '已上传到云端，另一台手机也能看到啦～'
+      return this.data.isCloud ? '当前图片是本地路径，重启后可能失效，建议重新选图上传～' : '当前使用本地图片，仅本机可见～'
+    },
 
     openForm() {
-      if (this._destroyed) return
+      if (this._destroyed || this.data.uploadingImage || this.data.saving) return
       this.setData({
         showForm: true,
+        formMode: 'add',
+        editingDishId: '',
         form: Object.assign({}, EMPTY_FORM),
+      })
+    },
+
+    onEditDish(e) {
+      if (this._destroyed || this.data.uploadingImage || this.data.saving) return
+      const dishId = e && e.currentTarget && e.currentTarget.dataset ? e.currentTarget.dataset.id : ''
+      const dish = (this.data.dishes || []).find((item) => String(item.id) === String(dishId))
+      if (!dish) {
+        wx.showToast({ title: '菜品不存在或已被删除', icon: 'none' })
+        return
+      }
+      const categories = this.data.categories || []
+      let categoryIndex = categories.findIndex((cat) => String(cat.id) === String(dish.categoryId))
+      if (categoryIndex < 0) categoryIndex = 0
+      const image = dish.image || api.DEFAULT_DISH_IMAGE
+      this._uploadSeq += 1 // 忽略可能残留的旧上传回调
+      this.setData({
+        showForm: true,
+        formMode: 'edit',
+        editingDishId: dish.id,
+        uploadingImage: false,
+        form: {
+          name: dish.name || '',
+          tag: dish.tag || '',
+          desc: dish.desc || '',
+          categoryIndex,
+          image,
+          inStock: dish.inStock !== false,
+          imageFallback: false,
+          imageFallbackType: '',
+          imageSource: 'existing',
+          originalImage: image,
+          imageTip: this.buildExistingImageTip(image),
+        },
       })
     },
 
     closeForm() {
       if (this.data.saving || this.data.uploadingImage) return
-      this.setData({ showForm: false })
+      this._uploadSeq += 1
+      this.setData({
+        showForm: false,
+        formMode: 'add',
+        editingDishId: '',
+        uploadingImage: false,
+        form: Object.assign({}, EMPTY_FORM),
+      })
     },
 
     onFormInput(e) {
@@ -772,8 +908,21 @@ Component({
       this.setData({ 'form.categoryIndex': Number(e.detail.value) || 0 })
     },
 
+    onFormStockChange(e) {
+      this.setData({ 'form.inStock': !!(e && e.detail && e.detail.value) })
+    },
+
+    showChooseResult(failInfo) {
+      if (this._destroyed) return
+      if (failInfo.cancel) {
+        console.log('[onChooseImage] 用户取消选择图片', failInfo.raw)
+        return
+      }
+      wx.showToast({ title: failInfo.toast, icon: 'none' })
+    },
+
     onChooseImage() {
-      if (this._destroyed || this.data.uploadingImage) return
+      if (this._destroyed || this.data.uploadingImage || !this.data.showForm) return
       const handleChosen = (res) => {
         if (this._destroyed) return
         const file = res && res.tempFiles && res.tempFiles[0]
@@ -782,27 +931,28 @@ Component({
           (res && res.tempFilePaths && res.tempFilePaths[0]) ||
           ''
         if (!tempFilePath) {
+          const err = new Error('选择图片成功但未拿到临时文件路径')
+          err.errCode = 'NO_TEMP_FILE_PATH'
+          err.errMsg = 'chooseMedia/chooseImage 返回缺少 tempFilePath'
           console.error('[onChooseImage] 选择图片成功但未拿到临时文件路径', {
-            errMsg: 'chooseMedia/chooseImage 返回缺少 tempFilePath',
-            errCode: 'NO_TEMP_FILE_PATH',
+            stage: 'choose',
+            errMsg: err.errMsg,
+            errCode: err.errCode,
             res,
           })
-          wx.showToast({ title: '没拿到图片，再选一次试试～', icon: 'none' })
+          wx.showToast({ title: describeChooseImageError(err).toast, icon: 'none' })
           return
         }
         this.uploadChosenImage(tempFilePath)
       }
       const handleFail = (err) => {
-        const errMsg = (err && err.errMsg) || ''
-        const errCode = err && err.errCode
-        if (String(errMsg).toLowerCase().indexOf('cancel') !== -1) {
-          console.log('[onChooseImage] 用户取消选择图片', { errMsg, errCode })
+        const failInfo = describeChooseImageError(err)
+        if (failInfo.cancel) {
+          console.log('[onChooseImage] 用户取消选择图片', errorInfo(err))
           return
         }
-        console.error('[onChooseImage] 选择图片失败', { errMsg, errCode, raw: err })
-        if (!this._destroyed) {
-          wx.showToast({ title: '选择图片失败，可稍后再试或先用默认可爱图', icon: 'none' })
-        }
+        console.error('[onChooseImage] 选择图片失败', Object.assign({ stage: 'choose' }, errorInfo(err)))
+        this.showChooseResult(Object.assign({ raw: errorInfo(err) }, failInfo))
       }
       try {
         if (typeof wx.chooseMedia === 'function') {
@@ -827,28 +977,29 @@ Component({
           const err = new Error('当前环境不支持选择图片')
           err.errCode = 'CHOOSE_API_UNAVAILABLE'
           err.errMsg = err.message
-          console.error('[onChooseImage] 选择图片 API 不可用', {
-            errMsg: err.errMsg,
-            errCode: err.errCode,
-            raw: err,
-          })
+          console.error('[onChooseImage] 选择图片 API 不可用', Object.assign({ stage: 'choose' }, errorInfo(err)))
           if (!this._destroyed) {
-            this.setData({
-              'form.image': api.DEFAULT_DISH_IMAGE,
-              'form.imageFallback': true,
-            })
-            wx.showToast({ title: '当前环境不支持选图，已先用默认可爱图保存', icon: 'none' })
+            if (this.data.formMode === 'edit' && this.data.form.image) {
+              // 编辑已有菜品时保留当前图片，不误覆盖为默认图
+              this.setData({ 'form.imageTip': '当前环境不支持选图，已保留当前图片～' })
+              wx.showToast({ title: '当前环境不支持选图，已保留当前图片', icon: 'none' })
+            } else {
+              this.setData({
+                'form.image': api.DEFAULT_DISH_IMAGE,
+                'form.imageFallback': true,
+                'form.imageFallbackType': 'default',
+                'form.imageSource': 'default',
+                'form.imageTip': '当前环境不支持选图，已先用默认可爱图保存，可随时重新选择～',
+              })
+              wx.showToast({ title: '当前环境不支持选图，已先用默认可爱图保存', icon: 'none' })
+            }
           }
         }
       } catch (err) {
-        console.error('[onChooseImage] 调用选择图片接口异常', {
-          errMsg: err && err.errMsg,
-          errCode: err && err.errCode,
-          message: err && err.message,
-          raw: err,
-        })
+        const failInfo = describeChooseImageError(err)
+        console.error('[onChooseImage] 调用选择图片接口异常', Object.assign({ stage: 'choose' }, errorInfo(err)))
         if (!this._destroyed) {
-          wx.showToast({ title: '选择图片失败，可稍后再试或先用默认可爱图', icon: 'none' })
+          wx.showToast({ title: failInfo.toast || '选择图片失败，请稍后重试', icon: 'none' })
         }
       }
     },
@@ -857,7 +1008,12 @@ Component({
       if (this._destroyed || this.data.uploadingImage) return
       const token = ++this._uploadSeq
       const timeoutMs = CONFIG.IMAGE_UPLOAD_TIMEOUT || 15000
-      this.setData({ uploadingImage: true, 'form.imageFallback': false })
+      const isCloud = !!this.data.isCloud
+      this.setData({
+        uploadingImage: true,
+        'form.imageFallback': false,
+        'form.imageFallbackType': '',
+      })
 
       let timer = null
       try {
@@ -879,23 +1035,63 @@ Component({
           err.errMsg = err.message
           throw err
         }
-        this.setData({ 'form.image': image, 'form.imageFallback': false })
+        this.setData({
+          'form.image': image,
+          'form.imageSource': isCloud ? 'cloud' : 'local',
+          'form.imageFallback': false,
+          'form.imageFallbackType': '',
+          'form.imageTip': isCloud
+            ? '已上传到云端，另一台手机也能看到啦～'
+            : '已保存到本机，仅本机可见～',
+        })
         wx.showToast({ title: '图片上传成功～', icon: 'none' })
       } catch (err) {
-        const info = {
-          tempFilePath,
-          errMsg: err && err.errMsg,
-          errCode: err && err.errCode,
-          message: err && err.message,
-          raw: err,
+        const info = Object.assign({ stage: 'upload', tempFilePath, isCloud }, errorInfo(err))
+        const reason = describeUploadError(err, isCloud)
+        // 首次失败会打印完整原因；同会话 RLS 已拒绝后的跳过不再重复刷 error 日志，降级提示保持不变
+        const uploadSkipped = !!(err && (err.uploadSkipped || (err.raw && err.raw.uploadSkipped)))
+        if (!uploadSkipped) {
+          console.error('[onChooseImage] 图片上传失败，准备降级兜底', info)
         }
-        console.error('[onChooseImage] 图片上传失败，已改用默认可爱图保存', info)
         if (this._destroyed || token !== this._uploadSeq) return
-        this.setData({
-          'form.image': api.DEFAULT_DISH_IMAGE,
-          'form.imageFallback': true,
-        })
-        wx.showToast({ title: '图片上传失败，已先用默认可爱图保存', icon: 'none' })
+
+        const currentForm = this.data.form || {}
+        // 编辑已有菜品且原图仍然有效：保留原图，避免把用户原来的好图覆盖成默认图
+        const canKeepOriginal =
+          this.data.formMode === 'edit' &&
+          currentForm.image &&
+          currentForm.image !== api.DEFAULT_DISH_IMAGE &&
+          currentForm.imageFallbackType !== 'default' &&
+          !isTempImagePath(currentForm.image)
+
+        if (canKeepOriginal) {
+          this.setData({
+            'form.imageFallback': true,
+            'form.imageFallbackType': 'kept',
+            'form.imageTip': `${reason}，已保留原图，可稍后再换～`,
+          })
+          wx.showToast({ title: `${reason}，已保留原图`, icon: 'none' })
+        } else if (!isCloud && tempFilePath) {
+          // 本地降级模式：保留本次选择的本地临时路径，提示重启后可能失效
+          this.setData({
+            'form.image': tempFilePath,
+            'form.imageSource': 'temp',
+            'form.imageFallback': true,
+            'form.imageFallbackType': 'temp',
+            'form.imageTip': `${reason}，已先用本地临时图保存；重启小程序后可能失效，建议稍后重新选图～`,
+          })
+          wx.showToast({ title: `${reason}，已先用本地临时图保存（重启后可能失效）`, icon: 'none' })
+        } else {
+          // 云端模式：临时路径无法同步且重启失效，降级为内置默认可爱图
+          this.setData({
+            'form.image': api.DEFAULT_DISH_IMAGE,
+            'form.imageSource': 'default',
+            'form.imageFallback': true,
+            'form.imageFallbackType': 'default',
+            'form.imageTip': `${reason}，已先用默认可爱图保存，可随时重新选择～`,
+          })
+          wx.showToast({ title: `${reason}，已先用默认可爱图保存`, icon: 'none' })
+        }
       } finally {
         if (timer) clearTimeout(timer)
         if (!this._destroyed && token === this._uploadSeq) {
@@ -906,7 +1102,47 @@ Component({
 
     onRemoveImage() {
       if (this.data.uploadingImage) return
-      this.setData({ 'form.image': '', 'form.imageFallback': false })
+      this.setData({
+        'form.image': '',
+        'form.imageSource': '',
+        'form.imageFallback': false,
+        'form.imageFallbackType': '',
+        'form.originalImage': '',
+        'form.imageTip': '还没选图，先用小饭碗默认图',
+      })
+    },
+
+    onFormImageError(e) {
+      const src = this.data.form && this.data.form.image
+      const detail = e && e.detail ? e.detail : {}
+      console.warn('[kitchen] 表单预览图片加载失败，已切换为默认图', {
+        src,
+        errMsg: detail.errMsg,
+      })
+      if (this._destroyed || !src || src === api.DEFAULT_DISH_IMAGE) return
+      this.setData({
+        'form.image': api.DEFAULT_DISH_IMAGE,
+        'form.imageSource': 'default',
+        'form.imageFallback': true,
+        'form.imageFallbackType': 'default',
+        'form.imageTip': '图片加载失败，已先用默认可爱图保存，可重新选择～',
+      })
+    },
+
+    onDishImageError(e) {
+      const dishId = e && e.currentTarget && e.currentTarget.dataset ? e.currentTarget.dataset.id : ''
+      const detail = e && e.detail ? e.detail : {}
+      if (!dishId || this._destroyed) return
+      console.warn('[kitchen] 菜品图片加载失败，已切换为默认图', {
+        dishId,
+        errMsg: detail.errMsg,
+      })
+      const dishes = (this.data.dishes || []).map((dish) => {
+        if (String(dish.id) !== String(dishId) || dish.image === api.DEFAULT_DISH_IMAGE) return dish
+        return Object.assign({}, dish, { image: api.DEFAULT_DISH_IMAGE })
+      })
+      this._dishes = dishes
+      this.setData({ dishes })
     },
 
     async submitForm() {
@@ -915,7 +1151,8 @@ Component({
         wx.showToast({ title: '图片还在上传中，稍等一下～', icon: 'none' })
         return
       }
-      const { form, categories } = this.data
+      const { form, categories, formMode, editingDishId } = this.data
+      const isEdit = formMode === 'edit'
       const name = String(form.name || '').trim()
       if (!name) {
         wx.showToast({ title: '先给菜品起个名字吧～', icon: 'none' })
@@ -926,24 +1163,49 @@ Component({
         wx.showToast({ title: '请选择所属分类', icon: 'none' })
         return
       }
+      if (isEdit && !editingDishId) {
+        wx.showToast({ title: '没找到要编辑的菜品，请刷新后重试', icon: 'none' })
+        return
+      }
+
+      const payload = {
+        name,
+        categoryId: category.id,
+        tag: String(form.tag || '').trim(),
+        desc: String(form.desc || '').trim(),
+        image: form.image || api.DEFAULT_DISH_IMAGE,
+      }
 
       this.setData({ saving: true })
       try {
-        await api.addDish({
-          name,
-          categoryId: category.id,
-          tag: String(form.tag || '').trim(),
-          desc: String(form.desc || '').trim(),
-          image: form.image || api.DEFAULT_DISH_IMAGE,
-        })
+        if (isEdit) {
+          payload.inStock = form.inStock !== false
+          await api.updateDish(editingDishId, payload)
+        } else {
+          await api.addDish(payload)
+        }
         if (this._destroyed) return
-        this.setData({ saving: false, showForm: false })
-        wx.showToast({ title: '上新成功～', icon: 'none' })
+        this.setData({
+          saving: false,
+          showForm: false,
+          formMode: 'add',
+          editingDishId: '',
+          uploadingImage: false,
+          form: Object.assign({}, EMPTY_FORM),
+        })
+        wx.showToast({ title: isEdit ? '已保存修改～' : '上新成功～', icon: 'none' })
         await this.loadDishes()
       } catch (err) {
         if (this._destroyed) return
+        console.error(isEdit ? '[kitchen submitForm] 编辑菜品失败' : '[kitchen submitForm] 新增菜品失败', Object.assign({
+          formMode,
+          editingDishId,
+        }, errorInfo(err)))
         this.setData({ saving: false })
-        wx.showToast({ title: (err && err.message) || '新增失败，请稍后再试', icon: 'none' })
+        wx.showToast({
+          title: (err && err.message) || (isEdit ? '保存失败，请稍后再试' : '新增失败，请稍后再试'),
+          icon: 'none',
+        })
       }
     },
 

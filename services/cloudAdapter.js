@@ -28,6 +28,22 @@ let _cloudInitError = ''
 let _initSignature = null
 // 最近一次从云端 orders 集合拉到的 _id 集合；用于拦截本地 Mock / 已失效的订单 ID
 let _knownOrderIds = null
+// 最近一次全量拉取到的云端 dishes _id 集合；用于拦截本地 Mock / 已失效的菜品 ID
+let _knownDishIds = null
+// 会话级标记：当前基础库环境一旦确认 watch 建连不可用（-402002 / empty addr 等），
+// 本次运行会话内后续集合监听都直接走轻量轮询，不再重复发起 initWatch 触发 CLOSED 报错
+let _watchDisabledForSession = false
+let _watchDisabledReason = ''
+// 当前活跃的监听句柄，供页面 onHide / onUnload 统一清理（含轮询 / 重试 / 去抖定时器）
+const _activeWatchHandles = new Set()
+// 会话级标记：存储桶 RLS 拒绝（CLOUD_STORAGE_RLS_DENIED）后，本次运行会话后续上传直接走页面现有降级逻辑，
+// 不再重复调用 wx.cloud.uploadFile / 重复打印错误日志；配置好 RLS 或重启小程序后自动恢复上传
+let _dishUploadBlockedForSession = null
+// 会话级标记：云函数 uploadDishImage 未部署 / 不可用时，后续直接走压缩 base64 / 本地路径兜底，不重复报错
+let _dishUploadFunctionUnavailable = false
+let _dishUploadFallbackWarned = false
+let _dishUploadReadFailWarned = false
+let _dishUploadCompressWarned = false
 
 const MOCK_ORDER_ID_RE = /^order_\d+_\d+$/
 const MOCK_DISH_ID_RE = /^dish_\d+_\d+$/
@@ -61,6 +77,12 @@ function initCloud() {
   _cloudInitError = ''
   _cloudEnv = env
   _initSignature = signature
+  // 环境切换后允许重新尝试上传（同一环境内的 RLS 拒绝 / 云函数不可用仍保持会话级跳过）
+  _dishUploadBlockedForSession = null
+  _dishUploadFunctionUnavailable = false
+  _dishUploadFallbackWarned = false
+  _dishUploadReadFailWarned = false
+  _dishUploadCompressWarned = false
 
   if (rawEnv && !env) {
     console.warn('[cloud] CLOUD_ENV_ID 格式不正确，已按未配置处理（跳过 watch，自动使用轻量轮询同步）')
@@ -139,11 +161,12 @@ function toDocId(value) {
   return ''
 }
 
-function codeError(message, errCode) {
+function codeError(message, errCode, extra) {
   const err = new Error(message)
   err.errCode = errCode
   err.errMsg = message
-  return err
+  err.isUserFacingError = true
+  return Object.assign(err, extra || {})
 }
 
 /** 校验订单 ID 来自云端 orders 集合（页面传入的 id 即云端 _id），避免把本地数据送进云函数 */
@@ -159,13 +182,452 @@ function normalizeCloudOrderId(orderId, emptyMessage) {
   return id
 }
 
-function normalizeCloudDishId(dishId) {
+function normalizeCloudDishId(dishId, emptyMessage, options) {
   const id = toDocId(dishId)
-  if (!id) throw codeError('菜品不存在或已被删除', 'DISH_NOT_FOUND')
+  if (!id) throw codeError(emptyMessage || '菜品不存在或已被删除', 'DISH_NOT_FOUND')
   if (MOCK_DISH_ID_RE.test(id)) {
     throw codeError('这道菜不是云端菜品（像是本地演示数据），请刷新菜单后再试', 'NOT_CLOUD_DISH')
   }
+  if (options && options.checkKnown && _knownDishIds && !_knownDishIds.has(id)) {
+    throw codeError('这道菜不在当前云端菜单中（可能已被删除或不是云端记录），请刷新后再试', 'NOT_CLOUD_DISH')
+  }
   return id
+}
+
+function createUploadError(message, errCode, raw) {
+  const err = codeError(message, errCode)
+  err.stage = 'upload'
+  if (raw !== undefined) err.raw = raw
+  return err
+}
+
+function markDishUploadBlockedForSession(classified, context) {
+  if (_dishUploadBlockedForSession) return
+  _dishUploadBlockedForSession = {
+    message: classified.message,
+    raw: classified.raw,
+    bucket: (context && context.bucket) || 'dishes',
+  }
+  console.warn(
+    '[uploadDishImage] 存储桶 RLS 策略拒绝上传，本次运行会话后续选图将直接使用现有降级方案，不再重复调用云存储 / 重复报错；配置好 RLS 策略或重启小程序后可恢复上传',
+    {
+      errCode: classified.errCode,
+      errMsg: classified.message,
+      bucket: _dishUploadBlockedForSession.bucket,
+    }
+  )
+}
+
+function createSkippedUploadError() {
+  const blocked = _dishUploadBlockedForSession
+  const err = createUploadError(blocked.message, 'CLOUD_STORAGE_RLS_DENIED', blocked.raw)
+  err.uploadSkipped = true
+  err.bucket = blocked.bucket
+  return err
+}
+
+function normalizeUploadExt(tempFilePath) {
+  const match = /\.([a-zA-Z0-9]+)(?:\?.*)?$/.exec(String(tempFilePath || ''))
+  const rawExt = match ? match[1].toLowerCase() : ''
+  return ['jpg', 'jpeg', 'png', 'webp', 'gif'].indexOf(rawExt) !== -1 ? rawExt : 'jpg'
+}
+
+function getImageMime(ext) {
+  if (ext === 'png') return 'image/png'
+  if (ext === 'webp') return 'image/webp'
+  if (ext === 'gif') return 'image/gif'
+  return 'image/jpeg'
+}
+
+function warnUploadFallbackOnce(message, detail) {
+  if (_dishUploadFallbackWarned) return
+  _dishUploadFallbackWarned = true
+  console.warn(message, detail || {})
+}
+
+function compressImageForUpload(filePath, quality, maxWidth) {
+  return new Promise((resolve) => {
+    if (typeof wx === 'undefined' || typeof wx.compressImage !== 'function') {
+      resolve(filePath)
+      return
+    }
+    let settled = false
+    const finish = (path) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve(path || filePath)
+    }
+    const timer = setTimeout(() => finish(filePath), 5000)
+    try {
+      wx.compressImage({
+        src: filePath,
+        quality,
+        compressedWidth: maxWidth,
+        success: (res) => finish(res && res.tempFilePath),
+        fail: (err) => {
+          if (!_dishUploadCompressWarned) {
+            _dishUploadCompressWarned = true
+            console.warn('[uploadDishImage] 图片压缩失败，使用原图继续', {
+              quality,
+              maxWidth,
+              errMsg: err && (err.errMsg || err.message),
+            })
+          }
+          finish(filePath)
+        },
+      })
+    } catch (err) {
+      finish(filePath)
+    }
+  })
+}
+
+function readImageFileBase64(filePath) {
+  return new Promise((resolve, reject) => {
+    if (typeof wx === 'undefined' || typeof wx.getFileSystemManager !== 'function') {
+      reject(new Error('当前环境不支持读取本地文件'))
+      return
+    }
+    try {
+      wx.getFileSystemManager().readFile({
+        filePath,
+        encoding: 'base64',
+        success: (res) => resolve(String((res && res.data) || '').replace(/\s+/g, '')),
+        fail: (err) => reject(err || new Error('readFile:fail')),
+      })
+    } catch (err) {
+      reject(err)
+    }
+  })
+}
+
+/** 压缩图片并读取 base64，供云函数上传或写入菜品记录兜底；超过大小上限则标记 tooLarge */
+async function prepareDishImageForUpload(tempFilePath, ext) {
+  const maxLen = CONFIG.CLOUD_DISH_INLINE_MAX_BASE64 || 420 * 1024
+  const attempts = [
+    {
+      quality: CONFIG.CLOUD_DISH_IMAGE_QUALITY || 35,
+      width: CONFIG.CLOUD_DISH_IMAGE_MAX_WIDTH || 800,
+    },
+    { quality: 20, width: 600 },
+    { quality: 12, width: 480 },
+  ]
+  let best = null
+
+  for (let i = 0; i < attempts.length; i += 1) {
+    const attempt = attempts[i]
+    const compressedPath = await compressImageForUpload(tempFilePath, attempt.quality, attempt.width)
+    let base64 = ''
+    try {
+      base64 = await readImageFileBase64(compressedPath)
+    } catch (err) {
+      if (compressedPath !== tempFilePath) {
+        try {
+          base64 = await readImageFileBase64(tempFilePath)
+          if (base64) {
+            const fallbackPath = tempFilePath
+            const fallbackCandidate = {
+              base64,
+              dataUri: `data:${getImageMime(ext)};base64,${base64}`,
+              compressedPath: fallbackPath,
+              ext,
+              tooLarge: base64.length > maxLen,
+            }
+            return fallbackCandidate
+          }
+        } catch (e) {
+          /* ignore */
+        }
+      }
+      if (!best && !_dishUploadReadFailWarned) {
+        _dishUploadReadFailWarned = true
+        console.warn('[uploadDishImage] 读取图片 base64 失败，将改用本地可用路径兜底', {
+          tempFilePath,
+          compressedPath,
+          errMsg: err && (err.errMsg || err.message),
+        })
+      }
+      return best || {
+        base64: '',
+        dataUri: '',
+        compressedPath: compressedPath || tempFilePath,
+        ext,
+        tooLarge: false,
+        readFailed: true,
+      }
+    }
+
+    const candidate = {
+      base64,
+      dataUri: base64 ? `data:${getImageMime(ext)};base64,${base64}` : '',
+      compressedPath: compressedPath || tempFilePath,
+      ext,
+      tooLarge: base64.length > maxLen,
+    }
+    if (!best || candidate.base64.length < best.base64.length) best = candidate
+    if (!candidate.tooLarge) return candidate
+  }
+
+  return best || {
+    base64: '',
+    dataUri: '',
+    compressedPath: tempFilePath,
+    ext,
+    tooLarge: false,
+  }
+}
+
+function isUploadFunctionUnavailableError(err, result) {
+  const resultText = result ? JSON.stringify(result) : ''
+  const text = `${getErrorText(err)} ${resultText}`.toLowerCase()
+  return /functionname parameter could not be found|function.*not.*(found|exist)|unknown function|-504002|-501005|invalid_action|不支持的操作类型|未部署|不存在/.test(text)
+}
+
+/** 优先调用云函数 uploadDishImage（服务端权限写云存储），绕开客户端 RLS */
+async function callUploadDishImageFunction(prepared, ext) {
+  const functionName = CONFIG.CLOUD_DISH_UPLOAD_FUNCTION || 'uploadDishImage'
+  if (typeof wx === 'undefined' || !wx.cloud || typeof wx.cloud.callFunction !== 'function') {
+    return { ok: false, errCode: 'CLOUD_FUNCTION_UNAVAILABLE', errMsg: '当前环境不支持云函数' }
+  }
+  ensureCloudReady()
+  if (!_cloudReady || !_cloudEnv) {
+    return {
+      ok: false,
+      errCode: !_cloudEnv ? 'CLOUD_ENV_EMPTY' : 'CLOUD_NOT_READY',
+      errMsg: !_cloudEnv ? 'CLOUD_ENV_ID 为空，跳过云函数上传' : (_cloudInitError || '云开发未就绪'),
+    }
+  }
+  if (_dishUploadFunctionUnavailable) {
+    return {
+      ok: false,
+      errCode: 'UPLOAD_FUNCTION_UNAVAILABLE',
+      errMsg: '本次会话云函数上传不可用，已跳过重复调用',
+      skipped: true,
+    }
+  }
+
+  const options = {
+    name: functionName,
+    data: {
+      base64: prepared.base64,
+      ext,
+      mime: getImageMime(ext),
+      bucket: getDishStorageTarget().bucket,
+    },
+    config: { env: _cloudEnv },
+  }
+
+  let res = null
+  try {
+    res = await wx.cloud.callFunction(options)
+  } catch (err) {
+    const unavailable = isUploadFunctionUnavailableError(err)
+    if (unavailable) _dishUploadFunctionUnavailable = true
+    return {
+      ok: false,
+      errCode: (err && err.errCode) || (unavailable ? 'UPLOAD_FUNCTION_UNAVAILABLE' : 'UPLOAD_FUNCTION_FAILED'),
+      errMsg: (err && (err.errMsg || err.message)) || '云函数调用失败',
+      raw: err,
+      unavailable,
+    }
+  }
+
+  let result = res && res.result
+  if (typeof result === 'string') {
+    try {
+      result = JSON.parse(result)
+    } catch (e) {
+      /* 保留原始字符串，交由下面按失败处理 */
+    }
+  }
+  if (result && result.ok && result.data && result.data.fileID) {
+    return {
+      ok: true,
+      fileID: result.data.fileID,
+      source: result.data.source || 'storage',
+      cloudPath: result.data.cloudPath,
+    }
+  }
+  const unavailable = isUploadFunctionUnavailableError(null, result)
+  // 云函数返回业务失败（例如服务端写存储仍被拒）时，本次会话后续直接兜底，避免反复调用/刷日志
+  _dishUploadFunctionUnavailable = true
+  return {
+    ok: false,
+    errCode: (result && result.errCode) || 'UPLOAD_FUNCTION_FAILED',
+    errMsg: (result && (result.errMsg || result.message)) || '云函数上传失败',
+    rawResult: result,
+    unavailable,
+  }
+}
+
+/** 旧客户端存储上传：仅当无法读取 base64（例如老基础库/测试环境）时作为兜底尝试 */
+async function uploadDishImageToClientStorage(tempFilePath, ext) {
+  if (typeof wx === 'undefined' || !wx.cloud || typeof wx.cloud.uploadFile !== 'function') {
+    throw createUploadError('当前环境不支持云存储与云函数上传', 'CLOUD_UNAVAILABLE')
+  }
+  ensureCloudReady()
+  if (!_cloudReady) {
+    throw createUploadError(_cloudInitError || '云开发初始化失败，请检查 services/config.js 中的环境 ID', 'CLOUD_NOT_READY')
+  }
+  if (!_cloudEnv) {
+    throw createUploadError('未配置云环境（CLOUD_ENV_ID 为空），已跳过云存储上传', 'CLOUD_ENV_EMPTY')
+  }
+  if (_dishUploadBlockedForSession) throw createSkippedUploadError()
+
+  const storageTarget = getDishStorageTarget()
+  const cloudPath = `${storageTarget.prefix}${Date.now()}_${Math.floor(Math.random() * 1000)}.${ext}`
+  const uploadContext = {
+    cloudPath,
+    bucket: storageTarget.bucket,
+    tempFilePath,
+    env: _cloudEnv,
+  }
+  try {
+    const res = await wx.cloud.uploadFile({
+      cloudPath,
+      filePath: tempFilePath,
+      config: { env: _cloudEnv },
+    })
+    if (!res || !res.fileID) {
+      throw createUploadError('云存储上传失败：未返回图片地址 fileID', 'UPLOAD_NO_FILE_ID')
+    }
+    return { fileID: res.fileID, cloudPath }
+  } catch (err) {
+    if (err && err.stage === 'upload') throw err
+    const classified = classifyUploadError(err, uploadContext)
+    if (classified && classified.errCode === 'CLOUD_STORAGE_RLS_DENIED') {
+      markDishUploadBlockedForSession(classified, uploadContext)
+    }
+    throw classified
+  }
+}
+
+/**
+ * 解析菜品图片的存储桶与 cloudPath 前缀。
+ * CloudBase 存储桶 dishes 的客户端上传要求 cloudPath 以桶名开头（dishes/<文件名>）；
+ * 这里统一规范化，避免漏写桶名前缀或写成 dishes/dishes/ 重复前缀。
+ */
+function getDishStorageTarget() {
+  const bucket = String(CONFIG.CLOUD_DISH_BUCKET || 'dishes')
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^\/+|\/+$/g, '') || 'dishes'
+  let dir = String(CONFIG.CLOUD_DISH_IMAGE_DIR || '')
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^\/+|\/+$/g, '')
+  if (!dir) dir = bucket
+  if (dir !== bucket && dir.indexOf(`${bucket}/`) !== 0) dir = `${bucket}/${dir}`
+  return { bucket, dir: `${dir}/`, prefix: `${dir}/` }
+}
+
+/** 汇总 uploadFile 失败时的完整字段，便于在控制台直接排查 env / 桶 / RLS / 网络 */
+function buildUploadFailureLog(err, context) {
+  const info = {
+    cloudPath: context.cloudPath,
+    bucket: context.bucket,
+    bucketPrefixIncluded: context.cloudPath.indexOf(`${context.bucket}/`) === 0,
+    tempFilePath: context.tempFilePath,
+    env: context.env,
+    requestOptions: {
+      cloudPath: context.cloudPath,
+      filePath: context.tempFilePath,
+      config: { env: context.env },
+    },
+    errMsg: err && err.errMsg,
+    errCode: err && err.errCode,
+    code: err && err.code,
+    message: err && err.message,
+    statusCode: err && err.statusCode,
+    requestId: err && err.requestId,
+    errorText: getErrorText(err),
+  }
+  if (err && typeof err === 'object') {
+    try {
+      info.rawKeys = Object.keys(err)
+    } catch (e) {
+      /* ignore */
+    }
+  }
+  info.raw = err
+  return info
+}
+
+/** 将 wx.cloud.uploadFile 的原始异常归一到可提示、可排查的错误码 */
+function classifyUploadError(err, context) {
+  const cloudPath = context && context.cloudPath ? context.cloudPath : ''
+  const bucket = (context && context.bucket) || 'dishes'
+  const text = getErrorText(err)
+  const lower = text.toLowerCase()
+
+  // PG / 存储桶 RLS 拒绝：可能是 -501000 或 -502003，必须排在环境不可用 / 通用权限之前判断
+  if (/rls|row[-\s]?level security|policy denied|denied access|storage\.objects|-501000.*denied|denied.*-501000/.test(lower)) {
+    return createUploadError(
+      `云存储上传失败：存储桶 ${bucket} 的 RLS 策略未放行，请配置联调期 RLS 策略（已自动降级保存，不阻断录菜）`,
+      'CLOUD_STORAGE_RLS_DENIED',
+      err
+    )
+  }
+  if (/permission|权限|-502003|not authorized|forbidden|403|access denied|denied/.test(lower)) {
+    return createUploadError('云存储上传失败：没有上传权限，请检查云存储安全规则', 'CLOUD_STORAGE_PERMISSION_DENIED', err)
+  }
+  if (/timeout|超时|network|网络|request:fail|fail.*request/.test(lower)) {
+    return createUploadError('云存储上传失败：网络超时，请检查网络后重试', 'UPLOAD_NETWORK_FAILED', err)
+  }
+  if (/-404011|-501000|environment not found|invalid env|非法的\s*env|env.*not.*(exist|found)/.test(lower)) {
+    return createUploadError('云存储上传失败：云环境不可用，请检查 services/config.js 的 CLOUD_ENV_ID', 'CLOUD_ENV_UNAVAILABLE', err)
+  }
+  console.error('[uploadDishImage] 未归类的上传失败', buildUploadFailureLog(err, context || { cloudPath, bucket }))
+  return createUploadError('云存储上传失败，请稍后重试', 'UPLOAD_FAILED', err)
+}
+
+/** 仅保留菜品编辑允许修改的字段，并做基础校验 */
+function sanitizeDishPatch(rawPatch, options) {
+  const input = rawPatch && typeof rawPatch === 'object' ? rawPatch : null
+  if (!input) throw codeError('没有需要保存的菜品修改', 'INVALID_DISH_PATCH')
+  const patch = {}
+
+  if (Object.prototype.hasOwnProperty.call(input, 'name')) {
+    const name = String(input.name == null ? '' : input.name).trim()
+    if (!name) throw codeError('请输入菜品名称', 'INVALID_DISH_PATCH')
+    if (name.length > 20) throw codeError('菜品名称最多 20 个字哦', 'INVALID_DISH_PATCH')
+    patch.name = name
+  }
+  if (Object.prototype.hasOwnProperty.call(input, 'categoryId')) {
+    const categoryId = String(input.categoryId == null ? '' : input.categoryId).trim()
+    if (!categoryId) throw codeError('请选择所属分类', 'INVALID_DISH_PATCH')
+    patch.categoryId = categoryId
+  }
+  if (Object.prototype.hasOwnProperty.call(input, 'desc')) {
+    const desc = String(input.desc == null ? '' : input.desc).trim()
+    if (desc.length > 30) throw codeError('菜品简介最多 30 个字哦', 'INVALID_DISH_PATCH')
+    patch.desc = desc
+  }
+  if (Object.prototype.hasOwnProperty.call(input, 'tag')) {
+    const tag = String(input.tag == null ? '' : input.tag).trim()
+    if (tag.length > 6) throw codeError('口味标签最多 6 个字哦', 'INVALID_DISH_PATCH')
+    patch.tag = tag
+  }
+  if (Object.prototype.hasOwnProperty.call(input, 'inStock')) {
+    if (typeof input.inStock !== 'boolean') {
+      throw codeError('库存状态不正确', 'INVALID_DISH_PATCH')
+    }
+    patch.inStock = input.inStock
+  }
+  if (Object.prototype.hasOwnProperty.call(input, 'image')) {
+    const image = String(input.image == null ? '' : input.image).trim()
+    if (!image) throw codeError('菜品图片地址不能为空', 'INVALID_DISH_PATCH')
+    patch.image = image
+  }
+
+  if (!Object.keys(patch).length) throw codeError('没有需要保存的菜品修改', 'INVALID_DISH_PATCH')
+  if (!options || options.requireAll !== true) return patch
+  const required = ['name', 'categoryId', 'desc', 'tag', 'inStock', 'image']
+  if (required.some((key) => !Object.prototype.hasOwnProperty.call(patch, key))) {
+    throw codeError('菜品信息不完整，请刷新后重试', 'INVALID_DISH_PATCH')
+  }
+  return patch
 }
 
 /**
@@ -389,13 +851,38 @@ function isWatchUnsupportedError(err) {
   )
 }
 
+/** 会话级禁用 watch：本次运行会话内后续集合监听直接走轻量轮询，不重复 initWatch */
+function disableWatchForSession(reason, err) {
+  if (_watchDisabledForSession) return
+  _watchDisabledForSession = true
+  _watchDisabledReason = reason || 'watch-unsupported'
+  console.warn('[watch] 当前基础库环境实时监听建连失败，本次运行会话后续直接使用轻量轮询同步，不再重复发起 initWatch', {
+    reason: _watchDisabledReason,
+    errCode: err && err.errCode,
+    errMsg: err && (err.errMsg || err.message),
+  })
+}
+
+/** 关闭单个 watcher 实例：close 始终包裹 try/catch，并吞掉返回的 Promise 拒绝 */
+function closeWatcherInstance(target) {
+  if (!target || typeof target.close !== 'function') return
+  try {
+    const result = target.close()
+    if (result && typeof result.catch === 'function') result.catch(() => {})
+  } catch (err) {
+    /* 底层监听可能已处于 CLOSED 状态，close 抛错忽略，避免二次异常 */
+  }
+}
+
 function watchCollection(collectionName, onChange, onError, onStatus) {
   const maxRetry = typeof CONFIG.WATCH_MAX_RETRY === 'number' ? CONFIG.WATCH_MAX_RETRY : 5
   const pollInterval = CONFIG.WATCH_POLL_INTERVAL || 4000
 
   let closed = false
+  let fallbackActive = false // 本监听器已废弃（降级轮询 / 外部关闭），不再 close 或重连
   let mode = 'idle' // 'idle' | 'watch' | 'polling'
   let watcher = null
+  let watchSeq = 0 // 每次创建 / 销毁 watcher 递增，屏蔽旧实例的迟到回调
   let debounceTimer = null
   let retryTimer = null
   let pollTimer = null
@@ -430,23 +917,16 @@ function watchCollection(collectionName, onChange, onError, onStatus) {
     }, CONFIG.WATCH_DEBOUNCE)
   }
 
+  /** 先作废旧 watchSeq（屏蔽旧实例迟到回调），再安全关闭当前 watcher；重复调用不会重复 close */
   const safeCloseWatcher = () => {
-    if (!watcher) return
+    watchSeq += 1
     const target = watcher
     watcher = null
-    try {
-      const result = target.close()
-      if (result && typeof result.catch === 'function') result.catch(() => {})
-    } catch (err) {
-      /* 监听已处于失败态时 close 可能抛错，忽略即可 */
-    }
+    if (!target) return
+    closeWatcherInstance(target)
   }
 
-  const startPolling = (reason) => {
-    if (closed) return
-    if (mode === 'polling' && pollTimer) return
-    mode = 'polling'
-    safeCloseWatcher()
+  const clearTimers = () => {
     if (retryTimer) {
       clearTimeout(retryTimer)
       retryTimer = null
@@ -455,26 +935,60 @@ function watchCollection(collectionName, onChange, onError, onStatus) {
       clearTimeout(debounceTimer)
       debounceTimer = null
     }
-    if (pollTimer) clearInterval(pollTimer)
+    if (pollTimer) {
+      clearInterval(pollTimer)
+      pollTimer = null
+    }
+  }
+
+  const startPolling = (reason) => {
+    if (closed) return
+    if (mode === 'polling' && pollTimer) return
+    fallbackActive = true
+    mode = 'polling'
+    // 进入轮询前必须清理旧 watcher 与所有定时器，避免重复 close / 重复轮询
+    if (retryTimer) {
+      clearTimeout(retryTimer)
+      retryTimer = null
+    }
+    if (debounceTimer) {
+      clearTimeout(debounceTimer)
+      debounceTimer = null
+    }
+    if (pollTimer) {
+      clearInterval(pollTimer)
+      pollTimer = null
+    }
+    safeCloseWatcher()
     emitStatus('polling', { reason: reason || '' })
     pollTimer = setInterval(() => {
-      if (closed || mode !== 'polling') return
+      if (closed || fallbackActive !== true || mode !== 'polling') return
       fireChange()
     }, pollInterval)
   }
 
   const handleWatchError = (err) => {
-    if (closed) return
-    // 1) 实时监听能力不可用：立即停止重连，降级为轮询（只提示一次日志，不刷屏）
+    if (closed || fallbackActive) return
+
+    // 1) 实时监听能力不可用（-402002 / empty addr 等）：先安全 close，再降级轮询并禁用本会话 watch
     if (isWatchUnsupportedError(err)) {
       if (!unsupportedLogged) {
         unsupportedLogged = true
         console.warn(`[watch:${collectionName}] 实时监听不可用，已降级为轻量轮询同步`)
       }
+      fallbackActive = true
+      safeCloseWatcher()
+      disableWatchForSession('watch-unsupported', err)
       startPolling('watch-unsupported')
       return
     }
-    if (mode === 'polling') return
+
+    if (mode === 'polling') {
+      fallbackActive = true
+      safeCloseWatcher()
+      return
+    }
+
     if (!errorLogged) {
       errorLogged = true
       console.warn(`[watch:${collectionName}]`, err)
@@ -486,10 +1000,13 @@ function watchCollection(collectionName, onChange, onError, onStatus) {
         console.error('[watch onError]', e)
       }
     }
+    // 先关闭旧 watcher（并作废旧回调），再决定重试或降级
     safeCloseWatcher()
-    // 2) 其他错误有限重试，重试耗尽后同样降级为轮询
+    // 2) 其他错误有限重试，重试耗尽后同样降级为轮询并标记本会话 watch 不可用
     retryCount += 1
     if (retryCount > maxRetry) {
+      fallbackActive = true
+      disableWatchForSession('retry-exhausted', err)
       startPolling('retry-exhausted')
       return
     }
@@ -498,12 +1015,17 @@ function watchCollection(collectionName, onChange, onError, onStatus) {
     if (retryTimer) clearTimeout(retryTimer)
     retryTimer = setTimeout(() => {
       retryTimer = null
-      if (!closed) startWatch()
+      if (!closed && !fallbackActive) startWatch()
     }, wait)
   }
 
   const startWatch = () => {
-    if (closed || mode === 'polling') return
+    if (closed || fallbackActive || mode === 'polling') return
+    // 会话级已确认 watch 不可用：后续集合直接轮询，不再调用 initWatch
+    if (_watchDisabledForSession) {
+      startPolling(_watchDisabledReason || 'watch-session-disabled')
+      return
+    }
     const pre = getWatchPrecondition()
     if (!pre.ok) {
       startPolling(pre.reason)
@@ -511,11 +1033,12 @@ function watchCollection(collectionName, onChange, onError, onStatus) {
     }
     safeCloseWatcher()
     mode = 'watch'
+    const seq = ++watchSeq
     let created = null
     try {
       created = getDb().collection(collectionName).watch({
         onChange: (snapshot) => {
-          if (closed) return
+          if (closed || fallbackActive || mode !== 'watch' || seq !== watchSeq) return
           retryCount = 0
           errorLogged = false
           emitStatus('syncing')
@@ -523,43 +1046,40 @@ function watchCollection(collectionName, onChange, onError, onStatus) {
           if (snapshot && snapshot.type === 'init') return
           emitChange()
         },
-        onError: (err) => handleWatchError(err),
+        onError: (err) => {
+          // 已被废弃 / 被新 watcher 替换的旧实例迟到的 onError 直接丢弃
+          if (closed || fallbackActive || seq !== watchSeq) return
+          handleWatchError(err)
+        },
       })
     } catch (err) {
-      handleWatchError(err)
+      if (!closed && !fallbackActive && seq === watchSeq) handleWatchError(err)
       return
     }
-    // 兜底：watch() 创建期间若已同步触发错误并降级，立即关闭刚返回的实例
-    if (closed || mode === 'polling') {
-      if (created) {
-        try {
-          const result = created.close()
-          if (result && typeof result.catch === 'function') result.catch(() => {})
-        } catch (e) {
-          /* ignore */
-        }
-      }
+    // 兜底：watch() 创建期间若已同步触发错误 / 降级 / 关闭，立即安全关闭刚返回的实例
+    if (closed || fallbackActive || mode !== 'watch' || seq !== watchSeq) {
+      closeWatcherInstance(created)
       return
     }
     watcher = created
   }
 
-  startWatch()
-
-  return {
+  const handle = {
     close() {
       if (closed) return
       closed = true
+      fallbackActive = true
       mode = 'idle'
-      if (debounceTimer) clearTimeout(debounceTimer)
-      if (retryTimer) clearTimeout(retryTimer)
-      if (pollTimer) clearInterval(pollTimer)
-      debounceTimer = null
-      retryTimer = null
-      pollTimer = null
+      clearTimers()
       safeCloseWatcher()
+      _activeWatchHandles.delete(handle)
     },
   }
+  _activeWatchHandles.add(handle)
+
+  startWatch()
+
+  return handle
 }
 
 /* ============================ Adapter 实现 ============================ */
@@ -692,6 +1212,9 @@ const cloudAdapter = {
       where: categoryId ? { categoryId } : null,
       orderBy: { field: 'createTime', direction: 'asc' },
     })
+    if (!categoryId) {
+      _knownDishIds = new Set(docs.map((doc) => toDocId(doc && doc._id)).filter(Boolean))
+    }
     return docs.map(normalizeDish).sort((a, b) => a.createTime - b.createTime)
   },
 
@@ -717,7 +1240,34 @@ const cloudAdapter = {
       createTime: Date.now(),
     }
     const res = await getDb().collection(DISHES).add({ data: doc })
+    const newId = toDocId(res && res._id)
+    if (newId && _knownDishIds) _knownDishIds.add(newId)
     return normalizeDish(Object.assign({ _id: res._id }, doc))
+  },
+
+  async updateDish(dishId, rawPatch) {
+    // 通过云函数（服务端权限）更新菜品，避免跨账号被「仅创建者可修改」权限拦截
+    const id = normalizeCloudDishId(dishId, '菜品不存在或已被删除', { checkKnown: true })
+    const patch = sanitizeDishPatch(rawPatch)
+    if (Object.prototype.hasOwnProperty.call(patch, 'categoryId')) {
+      const categories = await this.getCategories()
+      if (!categories.some((cat) => cat.id === patch.categoryId)) {
+        throw codeError('所属分类不存在，请刷新后重新选择', 'CATEGORY_NOT_FOUND')
+      }
+    }
+    const raw = await callAdminFunction('updateDish', { dishId: id, patch })
+    const returnedId = toDocId(raw && (raw._id || raw.id))
+    if (!raw || (returnedId && returnedId !== id)) {
+      console.error('[updateDish] 云函数返回的菜品数据异常', {
+        dishId: id,
+        returnedId,
+        errCode: 'DISH_UPDATE_FAILED',
+        errMsg: '云函数返回的菜品数据异常或缺少 _id',
+        raw,
+      })
+      throw codeError('菜品修改没有保存成功，请稍后重试', 'DISH_UPDATE_FAILED')
+    }
+    return normalizeDish(Object.assign({}, raw, { _id: returnedId || id }))
   },
 
   async deleteDish(dishId) {
@@ -729,6 +1279,7 @@ const cloudAdapter = {
       console.error('[deleteDish] 云函数未返回被删除菜品', { dishId: id, raw })
       throw err
     }
+    if (_knownDishIds) _knownDishIds.delete(id)
     return normalizeDish(raw)
   },
 
@@ -837,81 +1388,77 @@ const cloudAdapter = {
     return { removed }
   },
 
-  // ---------- 菜品图片上传到云存储 ----------
+  // ---------- 菜品图片上传（优先云函数服务端上传，失败自动压缩 base64 / 本地路径兜底） ----------
   async uploadDishImage(tempFilePath) {
-    if (!tempFilePath) throw new Error('没有选择图片')
-    if (typeof wx === 'undefined' || !wx.cloud || typeof wx.cloud.uploadFile !== 'function') {
-      const err = new Error('当前环境不支持云开发，请升级微信基础库')
-      err.errCode = 'CLOUD_UNAVAILABLE'
-      err.errMsg = err.message
-      console.error('[uploadDishImage] 当前环境不支持云开发', {
-        errMsg: err.errMsg,
-        errCode: err.errCode,
-        raw: err,
-      })
-      throw err
-    }
-    ensureCloudReady()
-    if (!_cloudReady) {
-      const err = new Error(_cloudInitError || '云开发初始化失败，请检查 services/config.js 中的环境 ID')
-      err.errCode = 'CLOUD_NOT_READY'
-      err.errMsg = err.message
-      console.error('[uploadDishImage] 云开发未就绪', {
-        errMsg: err.errMsg,
-        errCode: err.errCode,
-        CLOUD_ENV_ID: CONFIG.CLOUD_ENV_ID,
-        raw: err,
-      })
-      throw err
-    }
-    // CLOUD_ENV_ID 为空：不调用云存储，直接交给页面降级为默认可爱图，保证不阻断新增菜品
-    if (!_cloudEnv) {
-      const err = new Error('CLOUD_ENV_ID 为空，已跳过云存储上传')
-      err.errCode = 'CLOUD_ENV_EMPTY'
-      err.errMsg = err.message
-      console.warn('[uploadDishImage] CLOUD_ENV_ID 为空，跳过云存储上传，将使用默认可爱图兜底', {
-        errMsg: err.errMsg,
-        errCode: err.errCode,
+    if (!tempFilePath) {
+      const err = createUploadError('没有选择图片', 'UPLOAD_NO_FILE')
+      console.error('[uploadDishImage] 缺少临时文件路径', {
         tempFilePath,
+        errMsg: err.errMsg,
+        errCode: err.errCode,
+        raw: err,
       })
       throw err
     }
 
-    const match = /\.([a-zA-Z0-9]+)(?:\?.*)?$/.exec(tempFilePath)
-    const rawExt = match ? match[1].toLowerCase() : ''
-    const ext = ['jpg', 'jpeg', 'png', 'webp', 'gif'].indexOf(rawExt) !== -1 ? rawExt : 'jpg'
-    const cloudPath = `${CONFIG.CLOUD_DISH_IMAGE_DIR}${Date.now()}_${Math.floor(Math.random() * 1000)}.${ext}`
-    const options = {
-      cloudPath,
-      filePath: tempFilePath,
-      config: { env: _cloudEnv },
-    }
-    console.log('[uploadDishImage] 开始上传', { cloudPath, tempFilePath, env: _cloudEnv })
-    try {
-      const res = await wx.cloud.uploadFile(options)
-      if (!res || !res.fileID) {
-        const err = new Error('图片上传失败：云存储未返回 fileID')
-        err.errCode = 'UPLOAD_NO_FILE_ID'
-        err.errMsg = err.message
-        console.error('[uploadDishImage] 上传返回缺少 fileID', {
-          errMsg: err.errMsg,
-          errCode: err.errCode,
-          cloudPath,
-          res,
+    const ext = normalizeUploadExt(tempFilePath)
+    const prepared = await prepareDishImageForUpload(tempFilePath, ext)
+    const canInline = !!(prepared && prepared.base64 && !prepared.tooLarge)
+
+    // 1) 优先走云函数 uploadDishImage：服务端权限写入云存储，绕开客户端存储桶 RLS
+    if (canInline) {
+      const fnRes = await callUploadDishImageFunction(prepared, ext)
+      if (fnRes.ok) {
+        console.log('[uploadDishImage] 上传成功', {
+          via: 'cloudFunction',
+          fileID: fnRes.fileID,
+          cloudPath: fnRes.cloudPath,
+          source: fnRes.source,
         })
-        throw err
+        return fnRes.fileID
       }
-      console.log('[uploadDishImage] 上传成功', { cloudPath, fileID: res.fileID })
-      return res.fileID
-    } catch (err) {
-      console.error('[uploadDishImage] 上传失败', {
-        cloudPath,
-        errMsg: err && err.errMsg,
-        errCode: err && err.errCode,
-        message: err && err.message,
-        raw: err,
+      // 2) 云函数未部署 / 调用失败 / 服务端写入失败：自动用压缩 base64 写入菜品记录，保证可保存
+      warnUploadFallbackOnce(
+        '[uploadDishImage] 云函数上传未成功，已自动改用压缩 base64 写入菜品图片（菜品可正常保存）',
+        {
+          functionName: CONFIG.CLOUD_DISH_UPLOAD_FUNCTION || 'uploadDishImage',
+          errCode: fnRes.errCode,
+          errMsg: fnRes.errMsg,
+          base64Length: prepared.base64.length,
+        }
+      )
+      console.log('[uploadDishImage] 上传兜底', {
+        via: 'inlineBase64',
+        ext,
+        base64Length: prepared.base64.length,
       })
-      throw err
+      return prepared.dataUri
+    }
+
+    // 3) 无法读取 base64 / 超过大小上限：先尝试旧客户端存储上传（兼容老基础库 / 非 PG 环境）
+    try {
+      const legacy = await uploadDishImageToClientStorage(tempFilePath, ext)
+      console.log('[uploadDishImage] 上传成功', {
+        via: 'clientStorage',
+        fileID: legacy.fileID,
+        cloudPath: legacy.cloudPath,
+      })
+      return legacy.fileID
+    } catch (legacyErr) {
+      // 4) 最终兜底：使用压缩后的本地可用路径写入菜品记录，不再卡在上传报错
+      const localPath = prepared && prepared.compressedPath ? prepared.compressedPath : tempFilePath
+      warnUploadFallbackOnce(
+        '[uploadDishImage] 云函数与云存储均不可用，已自动改用本地可用路径写入菜品（仅本机可见，重启后可能失效）',
+        {
+          tempFilePath,
+          localPath,
+          preparedTooLarge: !!(prepared && prepared.tooLarge),
+          errCode: legacyErr && legacyErr.errCode,
+          errMsg: legacyErr && (legacyErr.errMsg || legacyErr.message),
+        }
+      )
+      console.log('[uploadDishImage] 上传兜底', { via: 'localPath', localPath })
+      return localPath
     }
   },
 
@@ -946,6 +1493,7 @@ const cloudAdapter = {
       })
       added += 1
     }
+    if (added > 0) _knownDishIds = null
     return { added, skipped: added === 0 }
   },
 
@@ -954,6 +1502,18 @@ const cloudAdapter = {
   watchOrders: (onChange, onError, onStatus) => watchCollection(ORDERS, onChange, onError, onStatus),
   watchCategories: (onChange, onError, onStatus) =>
     watchCollection(CATEGORIES, onChange, onError, onStatus),
+
+  /** 页面 onHide / onUnload 时统一清理所有活跃 watcher 与轮询 / 重试 / 去抖定时器（幂等） */
+  closeAllWatchers() {
+    Array.from(_activeWatchHandles).forEach((handle) => {
+      try {
+        handle.close()
+      } catch (err) {
+        /* ignore */
+      }
+    })
+    _activeWatchHandles.clear()
+  },
 }
 
 module.exports = cloudAdapter

@@ -1,0 +1,9 @@
+{
+  "name": "uploadDishImage",
+  "version": "1.0.0",
+  "description": "三人小馆菜品图片上传云函数：服务端写入云存储，绕开客户端存储桶 RLS",
+  "main": "index.js",
+  "dependencies": {
+    "wx-server-sdk": "~4.0.3"
+  }
+}

@@ -51,6 +51,7 @@ function attachRawError(target, err) {
     if (err.errMsg !== undefined) target.errMsg = err.errMsg
     if (err.errCode !== undefined) target.errCode = err.errCode
     else if (err.code !== undefined) target.errCode = err.code
+    if (err.uploadSkipped) target.uploadSkipped = true
   }
   target.raw = err
   return target
@@ -61,6 +62,10 @@ function normalizeError(err) {
   if (!err) return new Error('操作失败，请稍后再试')
   // 云函数已返回可读的中文业务提示：保留 message 与 errMsg / errCode，不再被通用规则二次改写
   if (err instanceof Error && err.message && err.isBusinessError) {
+    return attachRawError(new Error(err.message), err)
+  }
+  // 数据层已归一好的中文提示（如上传失败原因、菜品编辑校验）：保留原文与 errCode
+  if (err instanceof Error && err.message && err.isUserFacingError) {
     return attachRawError(new Error(err.message), err)
   }
 
@@ -92,7 +97,7 @@ function normalizeError(err) {
   }
   if (/permission|权限|-502003|not authorized/.test(lower)) {
     if (/uploadfile|storage|云存储/.test(lower)) {
-      return attachRawError(new Error('没有操作权限，请检查云存储安全规则或存储权限配置'), err)
+      return attachRawError(new Error('云存储上传失败：没有上传权限，请检查云存储安全规则或存储权限配置'), err)
     }
     return attachRawError(new Error('没有操作权限，请检查云数据库安全规则'), err)
   }
@@ -155,11 +160,34 @@ function removeDishFromCarts(dishId) {
 
 /* ============================ 实时监听包装 ============================ */
 
+const activeWatchHandles = new Set()
+
+/** 跟踪所有由 API 层创建的监听句柄，确保页面卸载时可一次性关闭并清理轮询定时器 */
+function trackWatchHandle(rawHandle) {
+  let closed = false
+  const tracked = {
+    close() {
+      if (closed) return
+      closed = true
+      activeWatchHandles.delete(tracked)
+      if (rawHandle && typeof rawHandle.close === 'function') {
+        try {
+          rawHandle.close()
+        } catch (err) {
+          /* 关闭失败不阻断页面卸载 */
+        }
+      }
+    },
+  }
+  activeWatchHandles.add(tracked)
+  return tracked
+}
+
 function watchWithHandle(method, onChange, onError, onStatus) {
   try {
     const handle = adapter[method](onChange, onError, onStatus)
-    if (handle && typeof handle.close === 'function') return handle
-    return { close() {} }
+    if (handle && typeof handle.close === 'function') return trackWatchHandle(handle)
+    return trackWatchHandle({ close() {} })
   } catch (err) {
     const normalized = normalizeError(err)
     if (typeof onStatus === 'function') {
@@ -170,7 +198,7 @@ function watchWithHandle(method, onChange, onError, onStatus) {
       }
     }
     if (typeof onError === 'function') onError(normalized)
-    return { close() {} }
+    return trackWatchHandle({ close() {} })
   }
 }
 
@@ -215,6 +243,8 @@ module.exports = {
   // 菜品
   getDishes: (categoryId) => invoke('getDishes', [categoryId]),
   addDish: (dishData) => invoke('addDish', [dishData]),
+  // 编辑已有菜品：只允许修改 name / categoryId / desc / tag / inStock / image
+  updateDish: (dishId, patch) => invoke('updateDish', [dishId, patch]),
   deleteDish: (dishId) =>
     invoke('deleteDish', [dishId]).then((removed) => {
       removeDishFromCarts(dishId)
@@ -247,6 +277,25 @@ module.exports = {
   watchOrders: (onChange, onError, onStatus) => watchWithHandle('watchOrders', onChange, onError, onStatus),
   watchCategories: (onChange, onError, onStatus) =>
     watchWithHandle('watchCategories', onChange, onError, onStatus),
+
+  // 页面 onHide / onUnload 统一清理：关闭全部活跃 watcher 及轮询 / 重试 / 去抖定时器（幂等）
+  closeAllWatchers() {
+    Array.from(activeWatchHandles).forEach((handle) => {
+      try {
+        handle.close()
+      } catch (err) {
+        /* ignore */
+      }
+    })
+    activeWatchHandles.clear()
+    if (adapter && typeof adapter.closeAllWatchers === 'function') {
+      try {
+        adapter.closeAllWatchers()
+      } catch (err) {
+        /* ignore */
+      }
+    }
+  },
 
   // 用户身份（本机）
   getUsers: () => withDelay(() => clone(USERS)),

@@ -1,7 +1,7 @@
 {
   "name": "updateOrderStatus",
   "version": "1.0.0",
-  "description": "三人小馆后厨写操作云函数：更新订单状态、删单、清空已完成订单、删菜",
+  "description": "三人小馆后厨写操作云函数：更新订单状态、删单、清空已完成订单、编辑菜品、删菜",
   "main": "index.js",
   "dependencies": {
     "wx-server-sdk": "~4.0.3"

@@ -5,6 +5,7 @@
  *   - updateOrderStatus：更新 orders 文档的 status（preparing / done），写后回读校验
  *   - deleteOrder：删除单张「已完成」订单
  *   - clearDoneOrders：清空全部「已完成」订单，返回 { removed }
+ *   - updateDish：编辑 dishes 文档（名称 / 分类 / 简介 / 标签 / 库存 / 图片），写后回读校验
  *   - deleteDish：删除 dishes 文档（删菜）
  *
  * 为什么要走云函数：orders / dishes 若使用「仅创建者可修改」类权限，
@@ -21,7 +22,9 @@ cloud.init({ env: cloud.DYNAMIC_CURRENT_ENV })
 const db = cloud.database()
 const ORDERS = 'orders'
 const DISHES = 'dishes'
+const CATEGORIES = 'categories'
 const ALLOWED_STATUSES = ['preparing', 'done']
+const ALLOWED_DISH_FIELDS = ['name', 'categoryId', 'desc', 'tag', 'inStock', 'image']
 const CLEAR_PAGE_SIZE = 100
 const CLEAR_MAX_ROUNDS = 20 // 单次最多清空 2000 条，足够家庭使用
 
@@ -291,6 +294,152 @@ async function handleClearDoneOrders() {
   return success({ removed })
 }
 
+/** 校验并清洗菜品编辑 patch：只允许白名单字段，避免写入 _openid / createTime 等系统字段 */
+function buildDishPatch(rawPatch) {
+  if (!rawPatch || typeof rawPatch !== 'object' || Array.isArray(rawPatch)) {
+    return { error: failure('INVALID_DISH_PATCH', '没有需要保存的菜品修改') }
+  }
+  const patch = {}
+  const keys = Object.keys(rawPatch)
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]
+    if (ALLOWED_DISH_FIELDS.indexOf(key) === -1) {
+      return { error: failure('INVALID_DISH_PATCH', `不支持修改菜品字段：${key}`) }
+    }
+  }
+
+  if (Object.prototype.hasOwnProperty.call(rawPatch, 'name')) {
+    const name = normalizeId(rawPatch.name)
+    if (!name) return { error: failure('INVALID_DISH_PATCH', '菜品名称不能为空') }
+    if (name.length > 20) return { error: failure('INVALID_DISH_PATCH', '菜品名称最多 20 个字哦') }
+    patch.name = name
+  }
+  if (Object.prototype.hasOwnProperty.call(rawPatch, 'categoryId')) {
+    const categoryId = normalizeId(rawPatch.categoryId)
+    if (!categoryId) return { error: failure('INVALID_DISH_PATCH', '请选择所属分类') }
+    patch.categoryId = categoryId
+  }
+  if (Object.prototype.hasOwnProperty.call(rawPatch, 'desc')) {
+    const desc = String(rawPatch.desc == null ? '' : rawPatch.desc).trim()
+    if (desc.length > 30) return { error: failure('INVALID_DISH_PATCH', '菜品简介最多 30 个字哦') }
+    patch.desc = desc
+  }
+  if (Object.prototype.hasOwnProperty.call(rawPatch, 'tag')) {
+    const tag = String(rawPatch.tag == null ? '' : rawPatch.tag).trim()
+    if (tag.length > 6) return { error: failure('INVALID_DISH_PATCH', '口味标签最多 6 个字哦') }
+    patch.tag = tag
+  }
+  if (Object.prototype.hasOwnProperty.call(rawPatch, 'inStock')) {
+    if (typeof rawPatch.inStock !== 'boolean') {
+      return { error: failure('INVALID_DISH_PATCH', '库存状态不正确') }
+    }
+    patch.inStock = rawPatch.inStock
+  }
+  if (Object.prototype.hasOwnProperty.call(rawPatch, 'image')) {
+    const image = normalizeId(rawPatch.image)
+    if (!image) return { error: failure('INVALID_DISH_PATCH', '菜品图片地址不能为空') }
+    patch.image = image
+  }
+  if (!Object.keys(patch).length) {
+    return { error: failure('INVALID_DISH_PATCH', '没有需要保存的菜品修改') }
+  }
+  return { patch }
+}
+
+async function handleUpdateDish(event) {
+  const dishId = normalizeId(event.dishId)
+  if (!dishId) return failure('INVALID_DISH_ID', '菜品编号为空，无法保存菜品')
+
+  const built = buildDishPatch(event.patch)
+  if (built.error) return built.error
+  const patch = built.patch
+
+  // 先校验菜品存在
+  let doc = null
+  try {
+    doc = await fetchDoc(DISHES, dishId)
+  } catch (err) {
+    const text = getErrorText(err).toLowerCase()
+    if (isDocMissing(text) && !isCollectionMissing(text)) {
+      return failure('DISH_NOT_FOUND', '菜品不存在或已被删除')
+    }
+    logFailure('[updateOrderStatus] 编辑前读取菜品失败', { action: 'updateDish', dishId }, err)
+    return dbFailure(err, '菜品读取失败，请稍后再试', 'DISH_READ_FAILED')
+  }
+  if (!doc) return failure('DISH_NOT_FOUND', '菜品不存在或已被删除')
+
+  // 所属分类必须存在，避免产生孤儿菜品
+  if (Object.prototype.hasOwnProperty.call(patch, 'categoryId')) {
+    let categoryDoc = null
+    try {
+      categoryDoc = await fetchDoc(CATEGORIES, patch.categoryId)
+    } catch (err) {
+      const text = getErrorText(err).toLowerCase()
+      if (isDocMissing(text) && !isCollectionMissing(text)) {
+        return failure('CATEGORY_NOT_FOUND', '所属分类不存在，请刷新后重新选择')
+      }
+      logFailure('[updateOrderStatus] 读取分类失败', {
+        action: 'updateDish',
+        dishId,
+        categoryId: patch.categoryId,
+      }, err)
+      return dbFailure(err, '分类读取失败，请稍后再试', 'CATEGORY_READ_FAILED')
+    }
+    if (!categoryDoc) return failure('CATEGORY_NOT_FOUND', '所属分类不存在，请刷新后重新选择')
+  }
+
+  // 只提交真正发生变化的字段，避免同值 update 返回 updated: 0 被误判为失败
+  const changed = {}
+  Object.keys(patch).forEach((key) => {
+    if (doc[key] !== patch[key]) changed[key] = patch[key]
+  })
+  if (!Object.keys(changed).length) {
+    return success(Object.assign({}, doc, { _id: doc._id || dishId }))
+  }
+
+  let updateRes = null
+  try {
+    updateRes = await db.collection(DISHES).doc(dishId).update({ data: changed })
+  } catch (err) {
+    logFailure('[updateOrderStatus] 编辑菜品失败', { action: 'updateDish', dishId, patch: changed }, err)
+    return dbFailure(err, '菜品修改没有保存成功，请稍后再试', 'DISH_UPDATE_FAILED')
+  }
+  const updatedCount = getUpdatedCount(updateRes)
+
+  // 写后回读校验，防止权限规则拦截时 updated: 0 却被当成成功
+  let latest = null
+  try {
+    latest = await fetchDoc(DISHES, dishId)
+  } catch (err) {
+    logFailure('[updateOrderStatus] 编辑后校验读取失败', { action: 'updateDish', dishId }, err)
+    const info = rawErrorInfo(err)
+    return failure(
+      info.errCode !== '' && info.errCode !== undefined ? info.errCode : 'DISH_VERIFY_FAILED',
+      '菜品修改确认失败，请检查网络后刷新重试',
+      { rawErrMsg: info.errMsg }
+    )
+  }
+  if (!latest) return failure('DISH_NOT_FOUND', '菜品不存在或已被删除')
+
+  const mismatched = Object.keys(changed).filter((key) => latest[key] !== changed[key])
+  if (mismatched.length) {
+    console.warn('[updateOrderStatus] 菜品修改未落库', {
+      dishId,
+      changed,
+      mismatched,
+      updatedCount,
+    })
+    if (updatedCount === 0) {
+      return failure(
+        'UPDATE_NO_EFFECT',
+        '菜品没有保存成功：请检查云数据库 dishes 集合写入权限（后厨修改需通过云函数）'
+      )
+    }
+    return failure('DISH_NOT_PERSISTED', '菜品修改没有保存成功，请稍后重试')
+  }
+  return success(Object.assign({}, latest, { _id: latest._id || dishId }))
+}
+
 async function handleDeleteDish(event) {
   const dishId = normalizeId(event.dishId)
   if (!dishId) return failure('INVALID_DISH_ID', '菜品编号为空，无法删除菜品')
@@ -336,6 +485,8 @@ exports.main = async (event) => {
         return await handleDeleteOrder(payload)
       case 'clearDoneOrders':
         return await handleClearDoneOrders(payload)
+      case 'updateDish':
+        return await handleUpdateDish(payload)
       case 'deleteDish':
         return await handleDeleteDish(payload)
       default:

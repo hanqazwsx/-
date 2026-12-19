@@ -10,6 +10,7 @@ Page({
   data: {
     loading: true,
     submitting: false,
+    defaultImage: api.DEFAULT_DISH_IMAGE,
 
     // 角色：'guest' 点菜模式 | 'mom' 爸妈后厨（爸爸/妈妈共用后厨入口）
     mode: 'guest',
@@ -85,6 +86,8 @@ Page({
 
   onHide() {
     this.stopGuestWatch()
+    // 统一清理当前页（含后厨组件）所有活跃 watcher 与轮询 / 重试 / 去抖定时器
+    api.closeAllWatchers()
     if (this._unloaded) return
     this.setData({ identityOpen: false, drawerOpen: false, passcodeVisible: false })
   },
@@ -94,6 +97,7 @@ Page({
     this._doneAlertQueue = []
     this._doneModalActive = false
     this.stopGuestWatch()
+    api.closeAllWatchers()
   },
 
   /* ============================ 实时同步（点菜模式监听菜品） ============================ */
@@ -497,6 +501,28 @@ Page({
     const id = e.currentTarget.dataset.id
     if (!id || id === this.data.activeCategoryId) return
     this.applyView(this._allDishes, this.data.cart, id)
+  },
+
+  /** 菜品图片失效（如历史数据存了已过期的本地临时路径）时兜底为内置默认图 */
+  onDishImageError(e) {
+    const dishId = e && e.currentTarget && e.currentTarget.dataset ? e.currentTarget.dataset.id : ''
+    const detail = e && e.detail ? e.detail : {}
+    if (!dishId || this._unloaded) return
+    console.warn('[menu] 菜品图片加载失败，已切换为默认图', {
+      dishId,
+      errMsg: detail.errMsg,
+    })
+    const fallback = api.DEFAULT_DISH_IMAGE
+    const replace = (list, idKey) =>
+      (list || []).map((item) => {
+        if (String(item[idKey]) !== String(dishId) || item.image === fallback) return item
+        return Object.assign({}, item, { image: fallback })
+      })
+    this._allDishes = replace(this._allDishes, 'id')
+    this.setData({
+      displayDishes: replace(this.data.displayDishes, 'id'),
+      cartList: replace(this.data.cartList, 'dishId'),
+    })
   },
 
   /* ============================ 购物车操作 ============================ */

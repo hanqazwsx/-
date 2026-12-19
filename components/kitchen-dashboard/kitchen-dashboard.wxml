@@ -205,7 +205,13 @@
           wx:key="id"
           class="kd-dish card {{item.inStock ? '' : 'kd-dish--soldout'}}"
         >
-          <image class="kd-dish__img" src="{{item.image}}" mode="aspectFill" />
+          <image
+            class="kd-dish__img"
+            src="{{item.image || defaultImage}}"
+            mode="aspectFill"
+            binderror="onDishImageError"
+            data-id="{{item.id}}"
+          />
 
           <view class="kd-dish__info">
             <view class="kd-dish__top">
@@ -227,7 +233,10 @@
                 bindchange="onToggleStock"
               />
             </view>
-            <view class="kd-delete-btn" data-id="{{item.id}}" bindtap="onDeleteDish">删除</view>
+            <view class="kd-dish__manage">
+              <view class="kd-edit-btn" data-id="{{item.id}}" catchtap="onEditDish">编辑</view>
+              <view class="kd-delete-btn" data-id="{{item.id}}" catchtap="onDeleteDish">删除</view>
+            </view>
           </view>
         </view>
       </block>
@@ -246,14 +255,14 @@
 
   <view class="kd-pad"></view>
 
-  <!-- ===================== 新增菜品弹窗 ===================== -->
+  <!-- ===================== 新增 / 编辑菜品弹窗 ===================== -->
   <view wx:if="{{showForm}}" class="kd-form-mask" bindtap="closeForm" catchtouchmove="noop"></view>
 
   <view wx:if="{{showForm}}" class="kd-form-sheet">
     <view class="kd-form-sheet__head">
       <view class="kd-form-sheet__title-wrap">
-        <text class="kd-form-sheet__emoji">🍲</text>
-        <text class="kd-form-sheet__title">新增一道美味</text>
+        <text class="kd-form-sheet__emoji">{{formMode === 'edit' ? '✏️' : '🍲'}}</text>
+        <text class="kd-form-sheet__title">{{formMode === 'edit' ? '编辑菜品' : '新增一道美味'}}</text>
       </view>
       <view class="kd-form-sheet__close" bindtap="closeForm">×</view>
     </view>
@@ -337,6 +346,22 @@
         />
       </view>
 
+      <!-- 编辑模式：当前库存 -->
+      <view wx:if="{{formMode === 'edit'}}" class="kd-form-item kd-form-item--row">
+        <view class="kd-form-item__stock-text">
+          <view class="kd-form-item__label">
+            <text>当前库存</text>
+          </view>
+          <text class="kd-form-item__hint">关闭后小可爱会看到“已售罄”</text>
+        </view>
+        <switch
+          class="kd-form-stock-switch"
+          checked="{{form.inStock}}"
+          color="#FF8FAB"
+          bindchange="onFormStockChange"
+        />
+      </view>
+
       <!-- 菜品图片 -->
       <view class="kd-form-item">
         <view class="kd-form-item__label">
@@ -345,12 +370,21 @@
         </view>
         <view class="kd-form-image">
           <view class="kd-form-image__wrap" bindtap="onChooseImage">
-            <image class="kd-form-image__img" src="{{form.image || defaultImage}}" mode="aspectFill" />
+            <image
+              class="kd-form-image__img"
+              src="{{form.image || defaultImage}}"
+              mode="aspectFill"
+              binderror="onFormImageError"
+            />
             <view class="kd-form-image__mask">{{uploadingImage ? '上传中…' : '📷 选一张'}}</view>
           </view>
           <view class="kd-form-image__side">
-            <text class="kd-form-image__tip">{{form.imageFallback ? '图片上传失败，已先用默认可爱图保存，可随时重新选择～' : form.image ? (isCloud ? '已上传到云端，另一台手机也能看到啦～' : '已选好图片啦～') : '还没选图，先用小饭碗默认图'}}</text>
-            <view wx:if="{{form.image && !form.imageFallback}}" class="kd-form-image__restore" bindtap="onRemoveImage">恢复默认图</view>
+            <text class="kd-form-image__tip">{{form.imageTip}}</text>
+            <view
+              wx:if="{{form.image && form.image !== defaultImage}}"
+              class="kd-form-image__restore"
+              bindtap="onRemoveImage"
+            >恢复默认图</view>
           </view>
         </view>
       </view>
@@ -362,7 +396,7 @@
         class="kd-form-btn kd-form-btn--save {{saving || uploadingImage ? 'kd-form-btn--disabled' : ''}}"
         hover-class="kd-form-btn--pressed"
         bindtap="submitForm"
-      >{{saving ? '保存中…' : '保存上新'}}</button>
+      >{{saving ? '保存中…' : (formMode === 'edit' ? '保存修改' : '保存上新')}}</button>
     </view>
   </view>
 </view>

@@ -113,7 +113,13 @@
             data-id="{{item.id}}"
             bindtap="onTapDishCard"
           >
-            <image class="dish-card__img" src="{{item.image}}" mode="aspectFill" />
+            <image
+              class="dish-card__img"
+              src="{{item.image || defaultImage}}"
+              mode="aspectFill"
+              binderror="onDishImageError"
+              data-id="{{item.id}}"
+            />
 
             <view class="dish-card__info">
               <view class="dish-card__top">
@@ -174,7 +180,13 @@
 
       <scroll-view class="drawer__list" scroll-y>
         <view wx:for="{{cartList}}" wx:key="dishId" class="cart-item">
-          <image class="cart-item__img" src="{{item.image}}" mode="aspectFill" />
+          <image
+            class="cart-item__img"
+            src="{{item.image || defaultImage}}"
+            mode="aspectFill"
+            binderror="onDishImageError"
+            data-id="{{item.dishId}}"
+          />
           <view class="cart-item__info">
             <text class="cart-item__name">{{item.name}}</text>
             <text wx:if="{{item.tag}}" class="cart-item__tag">{{item.tag}}</text>

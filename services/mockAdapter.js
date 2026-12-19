@@ -236,6 +236,63 @@ const mockAdapter = {
       return clone(dish)
     }),
 
+  updateDish: (dishId, rawPatch) =>
+    withDelay(() => {
+      const id = String(dishId == null ? '' : dishId).trim()
+      if (!id) throw new Error('菜品不存在或已被删除')
+      const dishes = readDishes()
+      const dish = dishes.find((item) => String(item.id) === id)
+      if (!dish) throw new Error('菜品不存在或已被删除')
+
+      const input = rawPatch && typeof rawPatch === 'object' ? rawPatch : null
+      if (!input) throw new Error('没有需要保存的菜品修改')
+      const patch = {}
+
+      if (Object.prototype.hasOwnProperty.call(input, 'name')) {
+        const name = String(input.name == null ? '' : input.name).trim()
+        if (!name) throw new Error('请输入菜品名称')
+        if (name.length > 20) throw new Error('菜品名称最多 20 个字哦')
+        patch.name = name
+      }
+      if (Object.prototype.hasOwnProperty.call(input, 'categoryId')) {
+        const categoryId = String(input.categoryId == null ? '' : input.categoryId).trim()
+        if (!categoryId) throw new Error('请选择所属分类')
+        const categories = readCategories()
+        if (!categories.some((cat) => String(cat.id) === categoryId)) {
+          throw new Error('所属分类不存在，请刷新后重新选择')
+        }
+        patch.categoryId = categoryId
+      }
+      if (Object.prototype.hasOwnProperty.call(input, 'desc')) {
+        const desc = String(input.desc == null ? '' : input.desc).trim()
+        if (desc.length > 30) throw new Error('菜品简介最多 30 个字哦')
+        patch.desc = desc
+      }
+      if (Object.prototype.hasOwnProperty.call(input, 'tag')) {
+        const tag = String(input.tag == null ? '' : input.tag).trim()
+        if (tag.length > 6) throw new Error('口味标签最多 6 个字哦')
+        patch.tag = tag
+      }
+      if (Object.prototype.hasOwnProperty.call(input, 'inStock')) {
+        if (typeof input.inStock !== 'boolean') throw new Error('库存状态不正确')
+        patch.inStock = input.inStock
+      }
+      if (Object.prototype.hasOwnProperty.call(input, 'image')) {
+        const image = String(input.image == null ? '' : input.image).trim()
+        if (!image) throw new Error('菜品图片地址不能为空')
+        patch.image = image
+      }
+      if (!Object.keys(patch).length) throw new Error('没有需要保存的菜品修改')
+
+      Object.assign(dish, patch)
+      if (!writeDishes(dishes)) throw new Error('菜品保存失败，本地缓存写入失败')
+      // 写后回读，确保 Storage 与内存列表一致
+      const latest = readDishes().find((item) => String(item.id) === id)
+      if (!latest) throw new Error('菜品修改没有保存成功，请稍后重试')
+      emitChange('dishes')
+      return clone(latest)
+    }),
+
   deleteDish: (dishId) =>
     withDelay(() => {
       const dishes = readDishes()
@@ -360,13 +417,17 @@ const mockAdapter = {
       return { removed }
     }),
 
-  // ---------- 菜品图片（Mock：保存到本地用户目录；失败明确报错并打印完整日志，由页面降级默认图） ----------
+  // ---------- 菜品图片（Mock：保存到本地用户目录；失败明确报错并打印完整日志，由页面降级临时图/默认图） ----------
   uploadDishImage: (tempFilePath) =>
     withDelay(
       () =>
         new Promise((resolve, reject) => {
           if (!tempFilePath) {
-            reject(new Error('没有选择图片'))
+            const err = new Error('没有选择图片')
+            err.errCode = 'UPLOAD_NO_FILE'
+            err.errMsg = err.message
+            err.isUserFacingError = true
+            reject(err)
             return
           }
           const failWithLog = (label, err) => {
@@ -377,7 +438,11 @@ const mockAdapter = {
               raw: err,
               tempFilePath,
             })
-            reject(new Error('图片保存失败，请重试'))
+            const failErr = new Error('本地图片保存失败，请重试')
+            failErr.errCode = 'LOCAL_IMAGE_SAVE_FAILED'
+            failErr.errMsg = (err && err.errMsg) || failErr.message
+            failErr.isUserFacingError = true
+            reject(failErr)
           }
           try {
             wx.getFileSystemManager().saveFile({

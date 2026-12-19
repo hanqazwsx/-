@@ -11,10 +11,12 @@ const CONFIG = {
   //   填入后：云数据库读写 + watch 实时同步（双端同步）正常启用
   //   留空 / 格式无效：跳过 watch（避免 -402002 / empty addr），云数据库按默认环境读写并自动使用轻量轮询同步
   //   注意：watch 遇到 -402002 / empty addr 或重试耗尽时，仍会自动降级为 WATCH_POLL_INTERVAL 轮询
-  //   菜品图片上传：CLOUD_ENV_ID 为空时跳过云存储上传，自动降级为内置默认可爱图，不阻断新增菜品
+  //   本项为全项目统一云环境来源：数据库 / 实时监听 / 云函数 / 云存储上传（wx.cloud.uploadFile 的 config.env）都读取这里
+  //   菜品图片上传：CLOUD_ENV_ID 为空时跳过云存储上传，明确提示「未配置云环境」并降级为内置默认可爱图，不阻断新增/编辑菜品
+  //   云存储上传失败时：编辑已有菜品保留原图；新增菜品在云端模式降级为内置默认可爱图；本地 Mock 降级模式保留本地临时路径并提示重启后可能失效
   //   后厨云函数：调用 updateOrderStatus 前必须填写本项并显式传给 wx.cloud.callFunction，
   //   否则容易报 -404011（invalid env / unknown callId）；留空时会直接给出中文配置提示而不发起调用
-  CLOUD_ENV_ID: '',
+  CLOUD_ENV_ID: 'additional-mandrill-d7blb7457748',
 
   // 云数据库集合名称
   COLLECTIONS: {
@@ -23,14 +25,28 @@ const CONFIG = {
     CATEGORIES: 'categories',
   },
 
-  // 后厨写操作云函数名称（更新订单状态 / 删单 / 清空已完成 / 删菜）
-  // 云函数内使用服务端权限操作 orders / dishes，避免被「仅创建者可修改」的集合权限拦截
+  // 后厨写操作云函数名称（更新订单状态 / 删单 / 清空已完成 / 编辑菜品 / 删菜）
+  // 云函数内使用服务端权限操作 orders / dishes，避免被「仅创建者可修改」的集合权限拦截；
+  // 编辑菜品同样走该云函数的 updateDish action，避免跨账号无法修改他人创建的菜品
   CLOUD_ADMIN_FUNCTION: 'updateOrderStatus',
 
-  // 云存储中菜品图片目录（新图片保存为 dishes/<时间戳>_<随机数>.<扩展名>）
+  // 菜品图片上传云函数名称：客户端先压缩图片并转 base64，再由云函数使用服务端权限写入云存储，
+  // 绕开客户端存储桶 RLS 拒绝；云函数未部署或失败时自动使用压缩 base64 / 本地可用路径兜底
+  CLOUD_DISH_UPLOAD_FUNCTION: 'uploadDishImage',
+
+  // 压缩参数与兜底 base64 上限（字符数，约 420KB）：超过上限时回退为本地可用路径，避免单条记录过大
+  CLOUD_DISH_IMAGE_QUALITY: 35,
+  CLOUD_DISH_IMAGE_MAX_WIDTH: 800,
+  CLOUD_DISH_INLINE_MAX_BASE64: 420 * 1024,
+
+  // 菜品图片存储桶名称（CloudBase 控制台已创建存储桶 dishes；RLS 策略按 bucket_id = 'dishes' 配置）
+  CLOUD_DISH_BUCKET: 'dishes',
+
+  // 云存储中菜品图片目录 / 桶内路径前缀（cloudPath 必须带上桶名前缀：dishes/<时间戳>_<随机数>.<扩展名>）
+  // 若此处写成 'dishes'、'dishes/' 或子目录 'dishes/images'，适配器都会规范化为以 <桶名>/ 开头的唯一路径，不会重复前缀
   CLOUD_DISH_IMAGE_DIR: 'dishes/',
 
-  // 单张菜品图片上传超时（毫秒）：超时后自动降级为默认可爱图，不阻断保存
+  // 单张菜品图片上传超时（毫秒）：超时后明确提示并按模式降级（云端默认图 / 编辑保留原图 / 本地临时图），不阻断保存
   IMAGE_UPLOAD_TIMEOUT: 15000,
 
   // Mock 模式模拟网络延迟（毫秒）

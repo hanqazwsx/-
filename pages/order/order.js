@@ -74,6 +74,8 @@ Page({
   onHide() {
     this._navigating = false
     this.stopOrdersWatch()
+    // 统一清理所有活跃 watcher 与轮询 / 重试 / 去抖定时器
+    api.closeAllWatchers()
   },
 
   onUnload() {
@@ -82,6 +84,7 @@ Page({
     this._doneAlertQueue = []
     this._doneModalActive = false
     this.stopOrdersWatch()
+    api.closeAllWatchers()
   },
 
   /* ============================ 实时同步 ============================ */
